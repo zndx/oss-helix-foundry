@@ -14,6 +14,8 @@ export default tseslint.config(
       "test-results/**",
       "next-env.d.ts",
       "agent-host/dist/**",
+      "engine/**",
+      "components/**",
     ],
   },
   js.configs.recommended,

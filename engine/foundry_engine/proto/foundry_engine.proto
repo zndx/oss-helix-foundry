@@ -1,0 +1,46 @@
+// foundry.engine — the project-internal face of the Helix Foundry lattice peer.
+//
+// serve() registers this beside zndx.engine.v1.Engine and KServe OIP on one
+// port (:51051). The shared service is how other engines reach Foundry.
+// This service is how Foundry names its own components.
+//
+// Foundry hosts no inference model. Status.endpoints carries the product
+// capability "ontology" only, never thinking or instruct.
+//
+// Change ritual: edit this file, run engine/compile_protos.sh, implement
+// the servicer, commit engine/foundry_engine/generated/.
+syntax = "proto3";
+
+package foundry.engine;
+
+service FoundryEngine {
+  // Liveness of the product capability. "ontology" is present when the site
+  // or the API answered a probe.
+  rpc EngineStatus(EngineStatusRequest) returns (EngineStatusReply);
+  // The components this process presents: site, API, ontology agent, Founder.
+  // Non-secret. A target is a URL; a credential never appears.
+  rpc ListComponents(ListComponentsRequest) returns (ListComponentsReply);
+}
+
+message EngineStatusRequest {}
+
+message EngineStatusReply {
+  string project = 1;               // always "foundry"
+  string version = 2;
+  repeated string capabilities = 3; // "ontology" when the site or API answers
+}
+
+message ListComponentsRequest {}
+
+message ListComponentsReply {
+  repeated Component components = 1;
+}
+
+message Component {
+  string id = 1;       // site | api | ontology-agent | founder
+  string title = 2;
+  string kind = 3;     // ui | api | agent | assistant
+  string target = 4;   // URL, empty when this install does not publish it
+  bool healthy = 5;
+  string detail = 6;   // how the probe came out, or why it was not run
+}

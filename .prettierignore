@@ -15,3 +15,6 @@ tests/unit/__fixtures__/event-render
 backend
 # The helper's build
 agent-host/dist
+# Lattice peer: Python, generated stubs, vendored protocol
+engine
+components

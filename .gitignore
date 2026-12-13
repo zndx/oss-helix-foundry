@@ -27,3 +27,8 @@ coverage
 
 # The helper's build
 /agent-host/dist
+# Lattice engine
+__pycache__/
+*.py[cod]
+engine/.venv
+.venv
