@@ -25,7 +25,6 @@ from foundry_engine.config import (
     PRODUCT_CAPABILITY,
     PROJECT,
     bind_host,
-    directory_target,
     grpc_port,
 )
 from foundry_engine.forward import Forward, NoPeer, parse_seeds
@@ -36,9 +35,10 @@ from foundry_engine.generated.inference import open_inference_grpc_pb2_grpc as o
 from foundry_engine.generated.zndx.engine.v1 import engine_pb2 as zpb
 from foundry_engine.generated.zndx.engine.v1 import engine_pb2_grpc as zpb_grpc
 from foundry_engine.s2s import (
+    announce_all,
+    announce_ttl_s,
     local_response,
     local_surfaces,
-    our_engine_target,
     remember_announce,
 )
 
@@ -78,7 +78,7 @@ def build_status(components: list[Component]) -> zpb.StatusResponse:
         project=PROJECT,
         endpoints=[endpoint],
         total_gpus=0,
-        surfaces=local_surfaces(),
+        surfaces=local_surfaces(any(item.id == "site" and item.healthy for item in components)),
     )
 
 
@@ -241,31 +241,16 @@ def build_server(world: World | None = None, forward: Forward | None = None) -> 
     return server
 
 
-def _announce_once(target: str, port: int) -> None:
-    channel = grpc.insecure_channel(target)
-    try:
-        stub = zpb_grpc.EngineStub(channel)
-        ack = stub.Announce(
-            zpb.PeerAnnounce(
-                project=PROJECT,
-                engine_target=our_engine_target(port),
-                surfaces=local_surfaces(),
-                ttl_seconds=90,
-            ),
-            timeout=3,
-        )
-        if not ack.accepted:
-            log.warning("directory %s refused Announce: %s", target, ack.error or "refused")
-    except grpc.RpcError as exc:
-        log.warning("Announce to %s failed: %s", target, exc.code())
-    finally:
-        channel.close()
-
-
-def _announce_loop(target: str, port: int, stop: threading.Event) -> None:
+def _announce_loop(port: int, stop: threading.Event) -> None:
+    """Repeat Announce the way Metabase does: directory and federation peers."""
     while not stop.is_set():
-        _announce_once(target, port)
-        stop.wait(30)
+        try:
+            healthy = any(item.id == "site" and item.healthy for item in catalog())
+        except Exception:
+            log.exception("site probe failed before Announce")
+            healthy = False
+        announce_all(port, healthy=healthy)
+        stop.wait(max(15, announce_ttl_s() // 3))
 
 
 def serve() -> None:
@@ -283,14 +268,12 @@ def serve() -> None:
         PROJECT,
     )
     stop = threading.Event()
-    directory = directory_target()
-    if directory:
-        threading.Thread(
-            target=_announce_loop,
-            args=(directory, bound, stop),
-            name="foundry-announce",
-            daemon=True,
-        ).start()
+    threading.Thread(
+        target=_announce_loop,
+        args=(bound, stop),
+        name="foundry-announce",
+        daemon=True,
+    ).start()
     try:
         server.wait_for_termination()
     except KeyboardInterrupt:

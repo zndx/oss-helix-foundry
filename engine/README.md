@@ -32,6 +32,14 @@ FOUNDRY_ENGINE_FORWARD=gaius uv run --project engine --group dev python -m found
 list. The first stream frame is `progress` (`phase=routing`); the peer's
 frames follow unchanged.
 
+The process Announces itself on a timer, the way Metabase does. The target is
+`FOUNDRY_ENGINE_DIRECTORY`, else `SIGNALS_ENGINE_TARGET`, else the Signals hub
+at `127.0.0.1:50551`. `FOUNDRY_ENGINE_DIRECTORY=none` announces nowhere.
+`engine_target` and `Status.surfaces` use `FOUNDRY_ADVERTISE_HOST` or
+`SIGNALS_ADVERTISE_HOST`, else this machine's name. A loopback URL is not
+advertised, and a loopback engine address is not announced. The surface's
+`healthy` bit is the site probe.
+
 Founder's turns call this process when foundry is started with
 `foundry.engine.target` (`HELIX_FOUNDRY__ENGINE__TARGET=127.0.0.1:51051`).
 The Go client is `llm.NewOIP`, the same OIP service. The capability is the

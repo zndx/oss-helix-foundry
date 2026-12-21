@@ -26,5 +26,7 @@ def bind_host() -> str:
 
 
 def directory_target() -> str:
-    """Lattice Engine to Announce ourselves to. Empty means do not dial out."""
-    return (os.environ.get("FOUNDRY_ENGINE_DIRECTORY") or "").strip()
+    """Kept for callers. Announce itself lives in s2s.directory_target."""
+    from foundry_engine.s2s import directory_target as announce_directory
+
+    return announce_directory()

@@ -121,6 +121,8 @@ def test_stream_refuses():
 
 def test_announce_is_visible_to_server_query(monkeypatch):
     clear_announced()
+    monkeypatch.setattr("foundry_engine.s2s._machine_host", lambda: "")
+    monkeypatch.delenv("FOUNDRY_ADVERTISE_HOST", raising=False)
     monkeypatch.delenv("FOUNDRY_ENGINE_PEERS", raising=False)
     servicer = ZndxEngineServicer(World(lambda: _components(False)))
     ack = servicer.Announce(

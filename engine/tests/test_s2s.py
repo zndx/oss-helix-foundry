@@ -6,10 +6,13 @@ from foundry_engine.config import PROJECT
 from foundry_engine.generated.zndx.engine.v1 import engine_pb2 as zpb
 from foundry_engine.s2s import (
     announced_peers,
+    announce_targets,
+    build_announce,
     build_source_posture,
     clear_announced,
     local_response,
     local_surfaces,
+    our_engine_target,
     remember_announce,
     repo_root,
 )
@@ -22,12 +25,41 @@ def _peers(monkeypatch):
     monkeypatch.delenv("FOUNDRY_PRIMARY_UI", raising=False)
     monkeypatch.delenv("FOUNDRY_ORIGIN", raising=False)
     monkeypatch.delenv("FOUNDRY_ADVERTISE_HOST", raising=False)
+    monkeypatch.delenv("SIGNALS_ADVERTISE_HOST", raising=False)
+    monkeypatch.setenv("FOUNDRY_ENGINE_DIRECTORY", "none")
+    monkeypatch.setattr("foundry_engine.s2s._machine_host", lambda: "")
     yield
     clear_announced()
 
 
 def test_loopback_ui_is_not_advertised():
     assert local_surfaces() == []
+    assert our_engine_target(51051) == ""
+    assert build_announce(51051) is None
+
+
+def test_machine_name_is_the_primary_surface(monkeypatch):
+    monkeypatch.setattr("foundry_engine.s2s._machine_host", lambda: "lab.example")
+    surfaces = local_surfaces(False)
+    assert [(item.kind, item.url, item.healthy) for item in surfaces] == [
+        ("primary", "http://lab.example:3000", False),
+    ]
+    sent = build_announce(51051, healthy=False)
+    assert sent is not None
+    assert sent.project == "foundry"
+    assert sent.engine_target == "lab.example:51051"
+    assert sent.surfaces[0].url == "http://lab.example:3000"
+
+
+def test_announce_goes_to_the_directory_and_peers(monkeypatch):
+    monkeypatch.setattr("foundry_engine.s2s._machine_host", lambda: "lab.example")
+    monkeypatch.setenv("FOUNDRY_ENGINE_DIRECTORY", "127.0.0.1:50551")
+    monkeypatch.setenv("FOUNDRY_ENGINE_PEERS", "gaius=127.0.0.1:50051,foundry=lab.example:51051")
+    assert announce_targets(51051) == ["127.0.0.1:50551", "127.0.0.1:50051"]
+    resp = local_response(zpb.SERVER_QUERY_KIND_PEERS)
+    assert [(peer.project, peer.target) for peer in resp.peers] == [
+        ("gaius", "lab.example:50051"),
+    ]
 
 
 def test_primary_ui_is_advertised(monkeypatch):

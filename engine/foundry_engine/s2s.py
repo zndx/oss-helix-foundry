@@ -6,7 +6,9 @@ A loopback primary UI is not advertised: with no public host, surfaces stay empt
 
 from __future__ import annotations
 
+import logging
 import os
+import socket
 import subprocess
 import threading
 import time
@@ -14,10 +16,17 @@ from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlparse, urlunparse
 
-from foundry_engine.config import PROJECT
+import grpc
+
+from foundry_engine.config import DEFAULT_GRPC_PORT, PROJECT
 from foundry_engine.generated.zndx.engine.v1 import engine_pb2 as zpb
+from foundry_engine.generated.zndx.engine.v1 import engine_pb2_grpc as zpb_grpc
+
+log = logging.getLogger("foundry.engine.s2s")
 
 _LOOPBACK = frozenset({"", "localhost", "127.0.0.1", "0.0.0.0", "::1", "::"})
+# Signals' lattice port. Announce goes here unless a directory is named, or "none".
+DEFAULT_DIRECTORY = "127.0.0.1:50551"
 DEFAULT_ANNOUNCE_TTL_S = 90
 MIN_ANNOUNCE_TTL_S = 15
 MAX_ANNOUNCE_TTL_S = 600
@@ -40,14 +49,39 @@ def is_loopback_host(host: str) -> bool:
     return not name or name in _LOOPBACK or name.startswith("127.")
 
 
+def _host_only(raw: str) -> str:
+    text = (raw or "").strip()
+    if not text:
+        return ""
+    if "://" in text:
+        return (urlparse(text).hostname or "").strip("[]")
+    text = text.split("/", 1)[0]
+    if text.count(":") == 1:
+        text = text.rsplit(":", 1)[0]
+    return text.strip("[]")
+
+
+def _machine_host() -> str:
+    """This machine's name, when it is not loopback. FQDN, else the short name."""
+    try:
+        fqdn = (socket.getfqdn() or "").strip()
+        if fqdn and "." in fqdn and not is_loopback_host(fqdn):
+            return fqdn
+        short = (socket.gethostname() or "").strip()
+        if short and not is_loopback_host(short):
+            return short
+    except OSError:
+        return ""
+    return ""
+
+
 def advertise_host() -> str:
-    """A host other engines can dial. Empty when only loopback is known."""
+    """A host other engines can dial. Config, else this machine's name. Never loopback."""
     for key in ("FOUNDRY_ADVERTISE_HOST", "SIGNALS_ADVERTISE_HOST"):
-        raw = (os.environ.get(key) or "").strip()
-        host = raw.split("/")[-1].split(":")[0].strip("[]")
+        host = _host_only(os.environ.get(key) or "")
         if host and not is_loopback_host(host):
             return host
-    return ""
+    return _machine_host()
 
 
 def _rewrite(url: str) -> str:
@@ -73,16 +107,117 @@ def primary_ui() -> str:
     return ""
 
 
-def local_surfaces() -> list[zpb.Surface]:
+def local_surfaces(healthy: bool = True) -> list[zpb.Surface]:
+    """Status.surfaces. Empty when no non-loopback host is known.
+
+    ``healthy`` is the site probe. The waffle lists ``kind=primary`` only.
+    """
     url = primary_ui()
     if not url:
         return []
-    return [zpb.Surface(kind="primary", url=url, healthy=True)]
+    return [zpb.Surface(kind="primary", url=url, healthy=bool(healthy))]
 
 
 def our_engine_target(port: int) -> str:
-    host = advertise_host() or "127.0.0.1"
+    """host:port peers dial. Empty when the only name we have is loopback."""
+    host = advertise_host()
+    if not host:
+        return ""
     return f"{host}:{port}"
+
+
+def canonical_target(addr: str) -> str:
+    """Show a same-box loopback target under the advertise host."""
+    host = advertise_host()
+    if not host or not addr:
+        return addr
+    tgt_host, sep, port = addr.rpartition(":")
+    if sep and is_loopback_host(tgt_host):
+        return f"{host}:{port}"
+    return addr
+
+
+def directory_target() -> str:
+    """Where Announce is sent. ``none`` disables it. Default is the Signals hub."""
+    if "FOUNDRY_ENGINE_DIRECTORY" in os.environ:
+        raw = os.environ.get("FOUNDRY_ENGINE_DIRECTORY") or ""
+    else:
+        raw = os.environ.get("SIGNALS_ENGINE_TARGET") or DEFAULT_DIRECTORY
+    text = raw.strip().replace("grpc://", "")
+    if not text or text.lower() == "none":
+        return ""
+    return text
+
+
+def announce_ttl_s() -> int:
+    raw = (os.environ.get("FOUNDRY_ENGINE_ANNOUNCE_TTL") or "").strip()
+    if not raw:
+        return DEFAULT_ANNOUNCE_TTL_S
+    try:
+        ttl = int(raw)
+    except ValueError:
+        return DEFAULT_ANNOUNCE_TTL_S
+    if ttl < MIN_ANNOUNCE_TTL_S or ttl > MAX_ANNOUNCE_TTL_S:
+        return DEFAULT_ANNOUNCE_TTL_S
+    return ttl
+
+
+def _is_self(target: str, port: int) -> bool:
+    host, sep, raw_port = target.rpartition(":")
+    if not sep or raw_port != str(port):
+        return False
+    return is_loopback_host(host) or host == advertise_host()
+
+
+def announce_targets(port: int = DEFAULT_GRPC_PORT) -> list[str]:
+    """Directory, then configured peers. This engine's own address is left out."""
+    seen: set[str] = set()
+    out: list[str] = []
+    seeds = [directory_target(), *(target for _project, target in configured_peers())]
+    for raw in seeds:
+        addr = (raw or "").replace("grpc://", "").strip()
+        if not addr or addr in seen or _is_self(addr, port):
+            continue
+        seen.add(addr)
+        out.append(addr)
+    return out
+
+
+def build_announce(port: int, *, healthy: bool = True) -> zpb.PeerAnnounce | None:
+    """The join Metabase sends. None when there is no public engine address."""
+    target = our_engine_target(port)
+    if not target:
+        return None
+    return zpb.PeerAnnounce(
+        project=PROJECT,
+        engine_target=target,
+        surfaces=local_surfaces(healthy),
+        ttl_seconds=announce_ttl_s(),
+    )
+
+
+def announce_once(target: str, request: zpb.PeerAnnounce, *, timeout: float = 4.0) -> zpb.AnnounceAck | None:
+    addr = target.replace("grpc://", "").strip()
+    try:
+        with grpc.insecure_channel(addr) as channel:
+            return zpb_grpc.EngineStub(channel).Announce(request, timeout=timeout)
+    except grpc.RpcError as exc:
+        if exc.code() == grpc.StatusCode.UNIMPLEMENTED:
+            log.info("Announce UNIMPLEMENTED at %s", addr)
+            return None
+        log.warning("Announce failed at %s: %s", addr, exc.code())
+        return None
+
+
+def announce_all(port: int, *, healthy: bool = True) -> None:
+    request = build_announce(port, healthy=healthy)
+    if request is None:
+        log.info("Announce skipped — no advertise host for engine_target")
+        return
+    for target in announce_targets(port):
+        ack = announce_once(target, request)
+        if ack is not None and ack.accepted:
+            log.info("Announced foundry at %s to %s (ttl=%ss)", request.engine_target, target, ack.ttl_seconds)
 
 
 def repo_root() -> Path:
@@ -240,7 +375,7 @@ def local_response(kind: int, *, root: Path | None = None) -> zpb.ServerQueryRes
             if not key or key in seen or key == PROJECT:
                 continue
             seen.add(key)
-            resp.peers.append(zpb.PeerHint(project=project, target=target))
+            resp.peers.append(zpb.PeerHint(project=project, target=canonical_target(target)))
     elif kind == zpb.SERVER_QUERY_KIND_SURFACES:
         resp.surfaces.extend(local_surfaces())
     elif kind == zpb.SERVER_QUERY_KIND_SOURCE_POSTURE:
