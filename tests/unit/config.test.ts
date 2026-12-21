@@ -135,6 +135,17 @@ describe("local configuration", () => {
     ).toBe("https://api.example.com");
   });
 
+  it("accepts plain http on the advertise host", () => {
+    const origin = "http://tinybox.dev.vista.zndx.org:3000";
+    expect(
+      localConfig({
+        ...local,
+        FOUNDRY_ORIGIN: origin,
+        FOUNDRY_ADVERTISE_HOST: "tinybox.dev.vista.zndx.org",
+      } as unknown as NodeJS.ProcessEnv)!.origin,
+    ).toBe(origin);
+  });
+
   it.each([
     ["no API", { HELIX_WFE_ORIGIN: "" }],
     ["a non-http API", { HELIX_WFE_ORIGIN: "ftp://pod" }],
@@ -142,6 +153,27 @@ describe("local configuration", () => {
     [
       "a site reachable from the network",
       { FOUNDRY_ORIGIN: "http://192.168.1.9:3000" },
+    ],
+    [
+      "a LAN address named as the advertise host",
+      {
+        FOUNDRY_ORIGIN: "http://192.168.1.55:3000",
+        FOUNDRY_ADVERTISE_HOST: "192.168.1.55",
+      },
+    ],
+    [
+      "a network host other than the advertise host",
+      {
+        FOUNDRY_ORIGIN: "http://192.168.1.9:3000",
+        FOUNDRY_ADVERTISE_HOST: "tinybox.dev.vista.zndx.org",
+      },
+    ],
+    [
+      "https on the advertise host",
+      {
+        FOUNDRY_ORIGIN: "https://tinybox.dev.vista.zndx.org",
+        FOUNDRY_ADVERTISE_HOST: "tinybox.dev.vista.zndx.org",
+      },
     ],
     [
       "an https site that is not loopback",

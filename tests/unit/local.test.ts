@@ -3,7 +3,7 @@ import { localConfig } from "@/server/config";
 import { createCsrfToken, verifyCsrfToken } from "@/server/csrf";
 import { handleLocalPapiRequest } from "@/server/local";
 
-// /papi in a local build: only the configured loopback host, every request
+// /papi in a local build: only the configured origin's host, every request
 // the owner's, forwarded with the shared token under the hosted site's checks.
 
 const SITE = "http://localhost:3000";
@@ -78,6 +78,43 @@ describe("local /papi", () => {
       message: `Open Foundry at ${SITE}: it answers no other address.`,
     });
     expect(upstream).not.toHaveBeenCalled();
+  });
+
+  it("accepts the advertise host and refuses a LAN or loopback Host", async () => {
+    const origin = "http://tinybox.dev.vista.zndx.org:3000";
+    const warp = localConfig({
+      HELIX_WFE_ORIGIN: "http://127.0.0.1:8082",
+      FOUNDRY_ORIGIN: origin,
+      FOUNDRY_ADVERTISE_HOST: "tinybox.dev.vista.zndx.org",
+      FOUNDRY_LOCAL_TOKEN: "local-token-0123456789abcdefghijklmnop",
+    } as unknown as NodeJS.ProcessEnv)!;
+    const ask = async (host: string) => {
+      const headers = new Headers();
+      headers.set("host", host);
+      headers.set("origin", `http://${host}`);
+      const upstream = vi.fn(async () => Response.json({ ok: true }));
+      const res = await handleLocalPapiRequest(
+        new Request(`http://${host}/papi/v1/whoami`, { headers }),
+        ["v1", "whoami"],
+        warp,
+        upstream as unknown as typeof fetch,
+      );
+      return { res, upstream };
+    };
+
+    const ok = await ask("tinybox.dev.vista.zndx.org:3000");
+    expect(ok.res.status).toBe(200);
+    expect(ok.upstream).toHaveBeenCalled();
+
+    for (const host of ["192.168.1.55:3000", "127.0.0.1:3000"]) {
+      const refused = await ask(host);
+      expect(refused.res.status).toBe(403);
+      expect(await refused.res.json()).toMatchObject({
+        code: "HOST_REJECTED",
+        message: `Open Foundry at ${origin}: it answers no other address.`,
+      });
+      expect(refused.upstream).not.toHaveBeenCalled();
+    }
   });
 
   it("still refuses routes off the allowlist", async () => {

@@ -70,15 +70,21 @@ in
     FOUNDRY_ENGINE_FORWARD = "gaius";
     FOUNDRY_ENGINE_PORT = "51051";
     FOUNDRY_ENGINE_BIND = "0.0.0.0";
-    FOUNDRY_SITE_URL = "http://127.0.0.1:3000";
-    FOUNDRY_ORIGIN = "http://127.0.0.1:3000";
+    # User-facing listeners bind every interface and answer only as the box
+    # FQDN. Warp's private route is the auth boundary: /papi refuses any
+    # other Host, including the LAN address. The Next process still calls
+    # the API on loopback (HELIX_WFE_ORIGIN below, in scripts/dev-lab.sh).
+    FOUNDRY_SITE_URL = "http://tinybox.dev.vista.zndx.org:3000";
+    FOUNDRY_ORIGIN = "http://tinybox.dev.vista.zndx.org:3000";
     # vLLM holds :8081 and Nautilus holds :50061, so the lab API does not use
-    # the image's listeners. The site and the lattice probe use this REST port.
-    HELIX_LOCAL__LISTEN__REST = "127.0.0.1:8082";
+    # the image's listeners. REST is on every interface; gRPC and health stay
+    # on loopback. The lattice probe uses the FQDN, which this box resolves
+    # to itself.
+    HELIX_LOCAL__LISTEN__REST = "0.0.0.0:8082";
     HELIX_LOCAL__LISTEN__GRPC = "127.0.0.1:50062";
     HELIX_LOCAL__MCP_PORT = "8082";
-    FOUNDRY_API_URL = "http://127.0.0.1:8082";
-    HELIX_LOCAL__SITE_ORIGIN = "http://127.0.0.1:3000";
+    FOUNDRY_API_URL = "http://tinybox.dev.vista.zndx.org:8082";
+    HELIX_LOCAL__SITE_ORIGIN = "http://tinybox.dev.vista.zndx.org:3000";
     # The local install's site token, shared by the API and the UI. It is not
     # a hosted secret. The connector key is 32 zero bytes, the same fixture
     # the config tests use, and it only seals credentials on this machine.
@@ -91,7 +97,7 @@ in
 
   enterShell = ''
     echo "foundry lab: Postgres :5477 (dbmate, no MySQL); HelixDB :6969; RustFS bucket helix-foundry"
-    echo "foundry lab: API http://127.0.0.1:8082 (Postgres); UI http://127.0.0.1:3000"
+    echo "foundry lab: API http://tinybox.dev.vista.zndx.org:8082 (bind 0.0.0.0, Postgres); UI http://tinybox.dev.vista.zndx.org:3000 (Warp only)"
   '';
 
   # HelixDB is a devenv process. The build is a task so the process itself
@@ -210,7 +216,7 @@ in
       exec "$DEVENV_ROOT/scripts/dev-lab.sh"
     '';
     ready = {
-      exec = "curl -sf -o /dev/null http://127.0.0.1:3000/";
+      exec = "curl -sf -o /dev/null http://tinybox.dev.vista.zndx.org:3000/";
       initial_delay = 5;
       period = 3;
       probe_timeout = 3;

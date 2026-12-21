@@ -15,6 +15,26 @@ export function isTrustedUrl(url: URL): boolean {
   );
 }
 
+// The lab FQDN a Warp private route may reach. An address is refused: binding
+// 0.0.0.0 must not make a LAN client the owner. isTrustedUrl stays strict.
+function advertiseHost(env: NodeJS.ProcessEnv): string {
+  const host = env.FOUNDRY_ADVERTISE_HOST?.trim().toLowerCase() ?? "";
+  if (
+    !host ||
+    !host.includes(".") ||
+    /[\s/:@]/.test(host) ||
+    LOOPBACK.has(host) ||
+    /^\d+\.\d+\.\d+\.\d+$/.test(host)
+  )
+    return "";
+  return host;
+}
+
+function localSiteAllowed(site: URL, env: NodeJS.ProcessEnv): boolean {
+  if (LOOPBACK.has(site.hostname)) return isTrustedUrl(site);
+  return site.protocol === "http:" && site.hostname === advertiseHost(env);
+}
+
 export type AuthConfig = {
   wfeOrigin: string;
   redirectUri: URL;
@@ -39,9 +59,9 @@ export type LocalConfig = {
   token: string;
   // Derived from the token, so a local copy has one secret to keep.
   csrfSecret: string;
-  // The loopback origin the browser uses. A request with any other Host is
-  // refused, so a page whose DNS name was rebound to 127.0.0.1 cannot drive
-  // the API as the owner.
+  // The origin the browser uses. A request with any other Host is refused,
+  // so a LAN address, or a DNS name rebound onto this machine, cannot drive
+  // the API as the owner. Loopback, or plain http on FOUNDRY_ADVERTISE_HOST.
   origin: string;
 };
 
@@ -75,11 +95,12 @@ function localToken(env: NodeJS.ProcessEnv): string {
 
 /**
  * A local build's settings (src/shared/deployment.ts), or null when one is
- * missing or unsafe. The site must be a loopback origin: with no sign-in,
- * whoever reaches it is the owner. The API may be plain http on any host,
- * such as another container. The token is FOUNDRY_LOCAL_TOKEN, else read
- * from the file FOUNDRY_LOCAL_TOKEN_FILE names; it is read per request
- * until a read gives one, then kept.
+ * missing or unsafe. With no sign-in, whoever reaches the site is the
+ * owner, so the origin is loopback or plain http on FOUNDRY_ADVERTISE_HOST
+ * (the box FQDN, reached over Warp). A LAN address is refused. The API may
+ * be plain http on any host, such as another container. The token is
+ * FOUNDRY_LOCAL_TOKEN, else read from the file FOUNDRY_LOCAL_TOKEN_FILE
+ * names; it is read per request until a read gives one, then kept.
  *
  * @example
  * localConfig({
@@ -103,8 +124,7 @@ export function localConfig(
     !wfe ||
     (wfe.protocol !== "http:" && wfe.protocol !== "https:") ||
     !site ||
-    !isTrustedUrl(site) ||
-    !LOOPBACK.has(site.hostname) ||
+    !localSiteAllowed(site, env) ||
     site.origin + "/" !== site.href ||
     !longEnough(token)
   )

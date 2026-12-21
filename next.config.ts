@@ -40,8 +40,14 @@ const nextConfig: NextConfig = {
   distDir: process.env.NEXT_DIST_DIR || ".next",
   // A local build runs as its own container (Dockerfile): only what it needs.
   output: mode === "local" ? "standalone" : undefined,
-  // `pnpm dev` serves https://local.foundry.helix-db.com:3000.
-  allowedDevOrigins: ["local.foundry.helix-db.com"],
+  // `pnpm dev` serves https://local.foundry.helix-db.com:3000. The lab UI
+  // also answers as FOUNDRY_ADVERTISE_HOST (Warp only; see localConfig).
+  allowedDevOrigins: [
+    "local.foundry.helix-db.com",
+    ...(process.env.FOUNDRY_ADVERTISE_HOST?.trim()
+      ? [process.env.FOUNDRY_ADVERTISE_HOST.trim()]
+      : []),
+  ],
   poweredByHeader: false,
   // AGENTS.md is ours: next dev must not write its own.
   agentRules: false,
