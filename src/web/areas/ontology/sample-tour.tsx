@@ -7,6 +7,7 @@ import {
 } from "@tanstack/react-query";
 import { Database, FileText, RotateCcw, TriangleAlert } from "lucide-react";
 import type { GraphJob, JobPhase } from "../../../shared/wfe";
+import { randomId } from "../../../shared/random-id";
 import {
   Button,
   ButtonLink,
@@ -136,7 +137,7 @@ export async function addSampleFiles(
         ws,
         new File([await res.blob()], name),
         set.id,
-        crypto.randomUUID(),
+        randomId(),
         () => {},
       );
       onUploaded(++done);
@@ -278,7 +279,7 @@ export function SampleTour() {
       ontologyId?: string;
       versionId?: string;
     }>({});
-  const token = useRef(crypto.randomUUID()),
+  const token = useRef(randomId()),
     started = useRef(false),
     left = useRef(false);
   useEffect(() => {
@@ -609,7 +610,7 @@ export function SampleTour() {
     // Try again after a failed first ask, which is asked once until then.
     [tries, setTries] = useState(0);
   const firstAsked = useRef(false),
-    firstToken = useRef(crypto.randomUUID());
+    firstToken = useRef(randomId());
   const ask = async (
     question: string,
     clientToken: string,
@@ -913,7 +914,7 @@ export function SampleTour() {
               suggestions={suggestions}
               wait={wait}
               onHold={(question) =>
-                keepHeld({ question, clientToken: crypto.randomUUID() })
+                keepHeld({ question, clientToken: randomId() })
               }
               onDrop={() => keepHeld(undefined)}
             />
@@ -960,7 +961,7 @@ export function SampleTour() {
                     className="ak-suggestion"
                     disabled={asking}
                     onClick={() =>
-                      void ask(q, crypto.randomUUID()).then(
+                      void ask(q, randomId()).then(
                         (asked) =>
                           asked &&
                           navigate(

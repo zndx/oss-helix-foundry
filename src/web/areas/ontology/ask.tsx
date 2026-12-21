@@ -33,6 +33,7 @@ import {
   X,
 } from "lucide-react";
 import { FOUNDER, LOCAL } from "../../../shared/deployment";
+import { randomId } from "../../../shared/random-id";
 import type { EntityRef } from "../../../shared/foundry-read";
 import type { FoundryQuestion, QuestionBudget } from "../../../shared/wfe";
 import {
@@ -1662,7 +1663,7 @@ function Composer({
     qc = useQueryClient();
   const [text, setText] = useState(""),
     [about, setAbout] = useState(focus),
-    [token, setToken] = useState(() => crypto.randomUUID()),
+    [token, setToken] = useState(() => randomId()),
     [pending, setPending] = useState(false),
     [error, setError] = useState<unknown>(null);
   // Locally, questions wait for an AI provider: the WFE refuses them until
@@ -1687,7 +1688,7 @@ function Composer({
         clientToken: token,
       });
       setText("");
-      setToken(crypto.randomUUID());
+      setToken(randomId());
       void recordQuestionAsked();
       await qc.invalidateQueries({
         queryKey: [ws, "ontology", o, "questions"],

@@ -25,6 +25,7 @@ import type {
 import { PAUSED_QUERIES } from "../shared/wfe";
 import { cannotAnswerKind } from "../shared/foundry-ask";
 import { LOCAL } from "../shared/deployment";
+import { randomId } from "../shared/random-id";
 import type { WizardStepId, WorkspaceGate } from "./areas/ontology/model";
 import { sampleAnswerTiming, sampleLoadTiming } from "./areas/ontology/sample";
 import type { AgentOperation } from "./areas/agent/model";
@@ -621,7 +622,7 @@ export async function trackBeforeLeavingAt<Name extends AnalyticsEventName>(
   const ids = getTracker()?.getTrackingIds?.();
   const anonymousId = ids?.anonId,
     event = {
-      eventId: crypto.randomUUID(),
+      eventId: randomId(),
       name,
       // The tracker merges its global properties (the workspace and the
       // user) into its own events' properties; a beacon has to.

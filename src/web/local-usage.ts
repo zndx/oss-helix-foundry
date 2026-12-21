@@ -1,3 +1,4 @@
+import { randomId } from "../shared/random-id";
 import { maskPath, USAGE_LIMITS, type UsageEvent } from "../shared/usage";
 
 // A local install's usage events (./analytics.ts in a local build): Databuddy's
@@ -25,11 +26,11 @@ function idIn(storage: () => Storage, key: string): string {
   try {
     const kept = storage().getItem(key);
     if (kept) return kept;
-    const id = crypto.randomUUID();
+    const id = randomId();
     storage().setItem(key, id);
     return id;
   } catch {
-    return crypto.randomUUID();
+    return randomId();
   }
 }
 
@@ -48,7 +49,7 @@ export function report(
   )
     return;
   queue.push({
-    id: crypto.randomUUID(),
+    id: randomId(),
     name,
     properties: Object.fromEntries(
       Object.entries(properties).filter(

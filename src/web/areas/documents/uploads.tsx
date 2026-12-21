@@ -3,6 +3,7 @@ import { Link } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
 import { RotateCcw, X } from "lucide-react";
 import type { FoundryDocumentSet } from "../../../shared/wfe";
+import { randomId } from "../../../shared/random-id";
 import { jobStarted, trackEvent } from "../../analytics";
 import { paths } from "../../paths";
 import { useWorkspace } from "../../ui";
@@ -94,12 +95,12 @@ export function useUploads() {
     ),
     add: (files: File[], into: { id: string; name: string }) => {
       const added = files.map((file) => ({
-        key: crypto.randomUUID(),
+        key: randomId(),
         file,
         setId: into.id,
         setName: into.name,
         // One per file chosen: a retry is the same upload.
-        clientToken: crypto.randomUUID(),
+        clientToken: randomId(),
         state: { step: "checking" } as UploadStep,
       }));
       setUploads((list) => [...added, ...list]);

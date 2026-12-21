@@ -2,6 +2,7 @@ import { useEffect, useId, useState, type ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Check, CreditCard, Gem, LoaderCircle, Sparkles } from "lucide-react";
 import type { FoundryPlan } from "../../../shared/wfe";
+import { randomId } from "../../../shared/random-id";
 import {
   Button,
   ConfirmDialog,
@@ -77,7 +78,7 @@ async function purchase(
   try {
     const result = await startCheckout({
       workspaceId,
-      clientToken: crypto.randomUUID(),
+      clientToken: randomId(),
       promoCode,
       tier,
     });

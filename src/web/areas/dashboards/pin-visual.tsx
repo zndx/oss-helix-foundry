@@ -3,6 +3,7 @@ import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { LayoutDashboard } from "lucide-react";
 import type { FoundryDashboard } from "../../../shared/wfe";
+import { randomId } from "../../../shared/random-id";
 import { Button, ButtonLink, Dialog, Select, SkeletonText } from "../../kit";
 import { sentence } from "../../api";
 import { useWorkspace } from "../../ui";
@@ -76,7 +77,7 @@ function PinDialog({
     [pending, setPending] = useState(false),
     [error, setError] = useState(""),
     [done, setDone] = useState<FoundryDashboard | null>(null),
-    [token] = useState(() => crypto.randomUUID());
+    [token] = useState(() => randomId());
   const target = chosen || editable.find((d) => !d.pinned)?.id || NEW,
     making = target === NEW,
     newName = dashboardName(name);

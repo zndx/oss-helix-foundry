@@ -12,6 +12,7 @@ import {
   Sparkles,
 } from "lucide-react";
 import { LOCAL } from "../../../shared/deployment";
+import { randomId } from "../../../shared/random-id";
 import { isRecord } from "../../../shared/json";
 import type {
   FoundryCompanyResearch,
@@ -416,7 +417,7 @@ export function NewOntologyPage() {
           eventSources: [],
           setIds: [],
           goal: "",
-          token: crypto.randomUUID(),
+          token: randomId(),
           made: {},
         };
   });

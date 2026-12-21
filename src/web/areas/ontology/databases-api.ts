@@ -7,6 +7,7 @@ import type {
   Project,
   Tenant,
 } from "../../../shared/wfe";
+import { randomId } from "../../../shared/random-id";
 import { api, ApiError } from "../../api";
 
 // The workspace's Helix projects and their databases (tenants), read and
@@ -88,7 +89,7 @@ export async function createDatabase(body: CreateTenantRequest) {
   } catch (e) {
     if (!(e instanceof ApiError && e.code === 6)) throw e;
     return create(
-      `${body.slug.slice(0, 56).replace(/-+$/, "")}-${crypto.randomUUID().slice(0, 6)}`,
+      `${body.slug.slice(0, 56).replace(/-+$/, "")}-${randomId().slice(0, 6)}`,
     );
   }
 }

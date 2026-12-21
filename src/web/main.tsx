@@ -21,6 +21,7 @@ import {
 } from "@tanstack/react-query";
 import { X } from "lucide-react";
 import { LOCAL } from "../shared/deployment";
+import { installRandomUUID } from "../shared/random-id";
 import type { WhoamiResponse } from "../shared/wfe";
 import { signInPath } from "../shared/return-path";
 import {
@@ -71,6 +72,9 @@ import {
 // Slack's returns move earlier still, in the root layout's <head>
 // (./areas/workspace/slack-return.ts, SLACK_RETURN_BOOT).
 if (typeof window !== "undefined") {
+  // Before the first render: the onboarding wizard asks for an id while it
+  // draws, and an http name that is not loopback has no crypto.randomUUID.
+  installRandomUUID();
   applyTheme(readTheme());
   // Starts the font's watcher, so every page follows a choice made in
   // another tab, not only those that offer or draw the font.

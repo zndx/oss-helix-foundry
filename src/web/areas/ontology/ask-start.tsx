@@ -4,6 +4,7 @@ import { Suspense, lazy, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { CornerDownRight, LoaderCircle } from "lucide-react";
 import type { FoundryLoad, FoundryOntology } from "../../../shared/wfe";
+import { randomId } from "../../../shared/random-id";
 import { sentence } from "../../api";
 import { trackEvent } from "../../analytics";
 import { ButtonLink, SkeletonText } from "../../kit";
@@ -94,7 +95,7 @@ export function AskStart({
       const r = await askQuestion(ws, o, {
         loadId: load.id,
         question,
-        clientToken: crypto.randomUUID(),
+        clientToken: randomId(),
       });
       trackEvent("start_question_asked", { where, source: start.source });
       void recordQuestionAsked();

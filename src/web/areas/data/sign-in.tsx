@@ -14,6 +14,7 @@ import type {
   ConnectorKindName,
   ConnectorSignIn,
 } from "../../../shared/wfe";
+import { randomId } from "../../../shared/random-id";
 import { trackBeforeLeavingAt, trackEvent } from "../../analytics";
 import { refusalOf, sentence } from "../../api";
 import { Button, ButtonAnchor, KeyValue, formatDate, plural } from "../../kit";
@@ -102,9 +103,9 @@ export function useSignInStart() {
     page = useContext(SignInReturn);
   const [pending, setPending] = useState(false),
     [error, setError] = useState<Error | null>(null),
-    [clientToken, setClientToken] = useState(() => crypto.randomUUID()),
+    [clientToken, setClientToken] = useState(() => randomId()),
     renew = useCallback(() => {
-      const token = crypto.randomUUID();
+      const token = randomId();
       setClientToken(token);
       return token;
     }, []);

@@ -32,6 +32,7 @@ import {
   X,
 } from "lucide-react";
 import { LOCAL } from "../../../shared/deployment";
+import { randomId } from "../../../shared/random-id";
 import type {
   AgentPageContext,
   AgentRuntime,
@@ -1252,7 +1253,7 @@ function AskedBlock({
     qc = useQueryClient();
   const [pending, setPending] = useState(false),
     [error, setError] = useState<unknown>(null),
-    [token] = useState(() => crypto.randomUUID());
+    [token] = useState(() => randomId());
   // The turn's own record, once read, else what its event showed.
   const questions = readQuestions(turn.asked?.questions ?? block.questions);
   const relayed = turn.asked?.generation,
@@ -1522,7 +1523,7 @@ export function Composer({
   const [dropped, setDropped] = useState("");
   const context = page && dropped !== pageKey ? page : null;
   const [text, setText] = useState(initialText),
-    [token, setToken] = useState(() => crypto.randomUUID()),
+    [token, setToken] = useState(() => randomId()),
     [pending, setPending] = useState(false),
     [error, setError] = useState<unknown>(null),
     // Messages sent to the queue that the thread's turns don't show yet.
@@ -1596,7 +1597,7 @@ export function Composer({
       queued = queues && !!threadId,
       // Each queued send has its own token, so another can follow it
       // before it comes back.
-      clientToken = queued ? crypto.randomUUID() : token;
+      clientToken = queued ? randomId() : token;
     // Queued, it shows in the queue at once and the box is free again.
     if (queued) {
       setSent((s) => [...s, { threadId, token: clientToken, text: words }]);
@@ -1622,7 +1623,7 @@ export function Composer({
         );
       else {
         setText("");
-        setToken(crypto.randomUUID());
+        setToken(randomId());
       }
       void recordQuestionAsked();
       onSent(r.thread.id);

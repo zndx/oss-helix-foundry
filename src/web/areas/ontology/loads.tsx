@@ -22,6 +22,7 @@ import type {
   GraphJob,
   OntologyVersion,
 } from "../../../shared/wfe";
+import { randomId } from "../../../shared/random-id";
 import { ApiError, capitalised, sentence } from "../../api";
 import {
   Button,
@@ -226,7 +227,7 @@ export function LoadButton({
     [pending, setPending] = useState(false),
     [error, setError] = useState(""),
     // One per dialog: a retry after an unclear answer is the same load.
-    [token, setToken] = useState(() => (opened ? crypto.randomUUID() : ""));
+    [token, setToken] = useState(() => (opened ? randomId() : ""));
   if (!canManage(role) || !version.isCurrent || !bundle) return null;
   const evaluation = ruleEvaluationRefusal(version.definition);
   if (evaluation) return <p className="on-muted">{evaluation}</p>;
@@ -314,7 +315,7 @@ export function LoadButton({
           variant={variant}
           icon={DatabaseZap}
           onClick={() => {
-            setToken(crypto.randomUUID());
+            setToken(randomId());
             setError("");
             setOpen(true);
           }}

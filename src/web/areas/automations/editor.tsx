@@ -32,6 +32,7 @@ import type {
   FoundryAutomationRun,
 } from "../../../shared/wfe";
 import { LOCAL } from "../../../shared/deployment";
+import { randomId } from "../../../shared/random-id";
 import { ApiError, sentence as asSentence } from "../../api";
 import {
   Button,
@@ -385,7 +386,7 @@ function Editor({
   }, [a?.name, a?.description, a?.specJson]);
   const [draft, setDraft] = useState<Draft | null>(start ?? null),
     [base, setBase] = useState<FoundryAutomation | undefined>(undefined),
-    [token] = useState(() => crypto.randomUUID());
+    [token] = useState(() => randomId());
   const current = draft ?? saved;
   const editable = !a || !!a.canEdit;
   // Undo and redo (history.ts): the draft before each change with the
@@ -756,7 +757,7 @@ function Editor({
     setPending("run");
     setError("");
     try {
-      const r = await runAutomation(ws, a.id, crypto.randomUUID());
+      const r = await runAutomation(ws, a.id, randomId());
       void qc.invalidateQueries({ queryKey: [ws, "automations"] });
       navigate(
         paths.automationRun(a.id, r.id, timeline ? "timeline" : undefined),

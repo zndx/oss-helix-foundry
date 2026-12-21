@@ -35,6 +35,7 @@ import type {
   FoundryWorkflowAutomation,
   FoundryWorkflowRun,
 } from "../../../shared/wfe";
+import { randomId } from "../../../shared/random-id";
 import { trackEvent } from "../../analytics";
 import { ApiError } from "../../api";
 import {
@@ -495,7 +496,7 @@ function NewWorkflowDialog({
     [description, setDescription] = useState(""),
     [pending, setPending] = useState(false),
     [error, setError] = useState(""),
-    [token] = useState(() => crypto.randomUUID());
+    [token] = useState(() => randomId());
   return (
     <Dialog title="New use case" size="sm" onClose={onClose}>
       <form
