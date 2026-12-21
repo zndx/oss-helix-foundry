@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Idempotent start for foundry.service. Ensures the helix-foundry namespace on
-# Signals RustFS and Signals Postgres, then starts the lattice engine.
+# Signals RustFS and this repo's Postgres (:5477), then starts the lattice engine.
 # It does not run Docker Compose and it does not start the API: the app store
 # is still the MySQL goose sequence.
 set -euo pipefail

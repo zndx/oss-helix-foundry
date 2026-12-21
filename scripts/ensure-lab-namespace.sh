@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# The helix-foundry namespace on the Signals services this machine already runs.
-# RustFS is 127.0.0.1:9010 (bucket helix-foundry). Postgres is 127.0.0.1:5455
-# (database helix_foundry). This does not start either service, and it does
-# not apply Foundry's MySQL migrations.
+# The helix-foundry namespace.
+# RustFS is Signals' 127.0.0.1:9010 (bucket helix-foundry). Postgres is this
+# repo's devenv postmaster on 127.0.0.1:5477 (database helix_foundry). This
+# does not start RustFS, and it does not apply Foundry's MySQL migrations.
 set -euo pipefail
 
 PGHOST="${FOUNDRY_PGHOST:-127.0.0.1}"
-PGPORT="${FOUNDRY_PGPORT:-5455}"
+PGPORT="${FOUNDRY_PGPORT:-5477}"
 DB="${FOUNDRY_PGDATABASE:-helix_foundry}"
 BUCKET="${FOUNDRY_RUSTFS_BUCKET:-helix-foundry}"
 ADDRESS="${FOUNDRY_RUSTFS_ENDPOINT:-127.0.0.1:9010}"
@@ -23,7 +23,7 @@ if [[ ! "$BUCKET" =~ ^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$ ]]; then
 fi
 
 if ! pg_isready -h "$PGHOST" -p "$PGPORT" -q; then
-  echo "foundry namespace: Signals Postgres ${PGHOST}:${PGPORT} is not accepting connections" >&2
+  echo "foundry namespace: Postgres ${PGHOST}:${PGPORT} is not accepting connections" >&2
   exit 1
 fi
 exists="$(psql -h "$PGHOST" -p "$PGPORT" -d postgres -tAc "SELECT 1 FROM pg_database WHERE datname='${DB}'")"

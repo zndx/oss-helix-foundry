@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Stop helper for foundry.service. Stops the lattice engine. It does not
-# stop Signals Postgres, Signals RustFS, or HelixDB.
+# stop this repo's Postgres, Signals RustFS, or HelixDB.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
