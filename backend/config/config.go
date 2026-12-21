@@ -107,10 +107,18 @@ type Foundry struct {
 	Workflows   WorkflowsConfig   `koanf:"workflows"`
 	Reviews     ReviewsConfig     `koanf:"reviews"`
 	Agent       AssistantConfig   `koanf:"agent"`
+	Engine      EngineConfig      `koanf:"engine"`
 	Dashboards  DashboardsConfig  `koanf:"dashboards"`
 	Automations AutomationsConfig `koanf:"automations"`
 	Slack       SlackConfig       `koanf:"slack"`
 	Onboarding  OnboardingConfig  `koanf:"onboarding"`
+}
+
+// EngineConfig is the local lattice engine Founder can call.
+type EngineConfig struct {
+	// Target is host:port of the engine's gRPC port. Empty leaves model
+	// calls on the workspace provider.
+	Target string `koanf:"target"`
 }
 
 // OnboardingConfig drives what helps a person set up their first

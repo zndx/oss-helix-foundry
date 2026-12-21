@@ -54,6 +54,11 @@ func foundryPrecondition(workspaceID, reason, msg string) error {
 // local install without a default), or a hosted workspace's own provider off
 // Pro and Max. It opens no key.
 func (s *Service) requireAI(ctx context.Context, workspaceID string) error {
+	// The local engine is a model option of its own: a turn can run with no
+	// workspace provider, and the engine forwards over the lattice.
+	if s.deps.Cfg != nil && s.deps.Cfg.Foundry.Engine.Target != "" {
+		return nil
+	}
 	err := (&ai.Resolver{DB: s.deps.DB, Deployment: s.deps.AI, Plans: s.deps.AIPlans}).Usable(ctx, workspaceID)
 	switch {
 	case errors.Is(err, ai.ErrNotConfigured):

@@ -119,9 +119,13 @@ type Runner struct {
 	// Databases says whose a database is, for a create_ontology on one;
 	// nil refuses those.
 	Databases ports.Databases
-	Cfg       config.AssistantConfig
-	WorkerID  string
-	Now       func() time.Time
+	// EngineTarget is the local signals engine, host:port. Set, the turn's
+	// model calls go there over OIP instead of the workspace provider.
+	// Empty keeps the provider. The engine forwards to the lattice.
+	EngineTarget string
+	Cfg          config.AssistantConfig
+	WorkerID     string
+	Now          func() time.Time
 }
 
 // Failure is why an attempt didn't end its turn, worded for the person:
@@ -457,20 +461,49 @@ type turnRun struct {
 // attempt left unanswered run again (an ask with the same client token, a
 // prepare that finds its action). Its error is a *Failure, ErrLost, or
 // another error to retry on.
-func (r *Runner) Run(ctx context.Context, turn *model.FoundryAgentTurn) (*Attempt, error) {
-	out := &Attempt{}
-	resolved, err := r.AI.Resolve(ctx, turn.WorkspaceID)
+// bind is the model a turn calls. With EngineTarget set, that is the local
+// signals engine over OIP: the same client speaks a direct OIP server and
+// the engine's OIP face. The workspace provider is not called. Without a
+// target, the workspace's Questions model is, after its tool check.
+func (r *Runner) bind(ctx context.Context, workspaceID string) (llm.Binding, string, error) {
+	if r.EngineTarget != "" {
+		capability := "thinking"
+		var timeout time.Duration
+		resolved, err := r.AI.Resolve(ctx, workspaceID)
+		switch {
+		case err == nil:
+			if name := resolved.Settings.Models.Ask.Name; name != "" {
+				capability = name
+			}
+			timeout = resolved.CallTimeout
+		case errors.Is(err, ai.ErrNotConfigured):
+		default:
+			c := ai.ResolveFailure(err)
+			return llm.Binding{}, "", &Failure{Message: c.Message, Permanent: c.Permanent, Err: err}
+		}
+		return llm.Binding{Model: llm.NewOIP(r.EngineTarget, capability, timeout)}, capability, nil
+	}
+	resolved, err := r.AI.Resolve(ctx, workspaceID)
 	if err != nil {
 		c := ai.ResolveFailure(err)
-		return out, &Failure{Message: c.Message, Permanent: c.Permanent, Err: err}
+		return llm.Binding{}, "", &Failure{Message: c.Message, Permanent: c.Permanent, Err: err}
 	}
 	ask := resolved.Settings.Models.Ask
 	if check := resolved.Report.Assistant; !check.Runs() {
-		return out, &Failure{Message: checkFailure(check, resolved.Label(), ask.Name), Permanent: true, Err: fmt.Errorf("the setting's tool check: %s", check)}
+		return llm.Binding{}, "", &Failure{Message: checkFailure(check, resolved.Label(), ask.Name), Permanent: true, Err: fmt.Errorf("the setting's tool check: %s", check)}
 	}
 	bound, err := r.Models(resolved, r.Catalog)
 	if err != nil {
-		return out, &Failure{Message: "Founder can't call the workspace's model; an owner can check Settings › AI models.", Permanent: true, Err: err}
+		return llm.Binding{}, "", &Failure{Message: "Founder can't call the workspace's model; an owner can check Settings › AI models.", Permanent: true, Err: err}
+	}
+	return bound, ask.Name, nil
+}
+
+func (r *Runner) Run(ctx context.Context, turn *model.FoundryAgentTurn) (*Attempt, error) {
+	out := &Attempt{}
+	bound, modelName, err := r.bind(ctx, turn.WorkspaceID)
+	if err != nil {
+		return out, err
 	}
 	sink := &actionSink{db: r.DB, keys: r.Keys, turn: turn, workerID: r.WorkerID, maxPending: r.Cfg.MaxPendingActions, sessions: r.Sessions,
 		proposalTTL: r.ProposalTTL}
@@ -566,7 +599,7 @@ func (r *Runner) Run(ctx context.Context, turn *model.FoundryAgentTurn) (*Attemp
 	}
 	// One order every call, so the cached prefix holds.
 	slices.SortFunc(t.tools, func(a, b llm.Tool) int { return strings.Compare(a.Name, b.Name) })
-	if err := t.event(ctx, Started{Model: ask.Name, Attempt: turn.Attempts}); err != nil {
+	if err := t.event(ctx, Started{Model: modelName, Attempt: turn.Attempts}); err != nil {
 		return out, err
 	}
 	if !slices.ContainsFunc(all, func(e entry) bool { return e.turnID == turn.ID }) {

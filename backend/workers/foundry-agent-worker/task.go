@@ -133,6 +133,7 @@ func New(d Deps) (*Task, error) {
 	t.runner = &agent.Runner{
 		DB: d.DB, Sessions: d.Sessions, AI: resolver, Models: llm.New, Catalog: catalog, Keys: resolver.Keyring, Databases: d.Databases,
 		Cfg: cfg, WorkerID: t.workerID, Now: time.Now, ProposalTTL: d.Cfg.Foundry.Slack.Bot.ProposalTTL,
+		EngineTarget: d.Cfg.Foundry.Engine.Target,
 	}
 	return t, nil
 }

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import threading
 import time
 from collections.abc import Callable
@@ -27,6 +28,7 @@ from foundry_engine.config import (
     directory_target,
     grpc_port,
 )
+from foundry_engine.forward import Forward, NoPeer, parse_seeds
 from foundry_engine.generated import foundry_engine_pb2 as pb
 from foundry_engine.generated import foundry_engine_pb2_grpc as pb_grpc
 from foundry_engine.generated.inference import open_inference_grpc_pb2 as opb
@@ -125,12 +127,28 @@ class ZndxEngineServicer(zpb_grpc.EngineServicer):
         self,
         world: World,
         sleep: Callable[[float], None] | None = None,
+        forward: Forward | None = None,
     ) -> None:
         self.world = world
         self._sleep = sleep or time.sleep
+        self.forward = forward
 
     def Complete(self, request, context):
-        context.abort(grpc.StatusCode.FAILED_PRECONDITION, refusal(request.capability or ""))
+        if self.forward is None:
+            context.abort(grpc.StatusCode.FAILED_PRECONDITION, refusal(request.capability or ""))
+        try:
+            done = self.forward.complete(request)
+        except NoPeer as exc:
+            context.abort(grpc.StatusCode.FAILED_PRECONDITION, str(exc))
+        return zpb.CompleteResponse(
+            text=done["text"],
+            model=done["model"],
+            prompt_tokens=done["prompt_tokens"],
+            completion_tokens=done["completion_tokens"],
+            latency_ms=done["latency_ms"],
+            reasoning_content=done["reasoning_content"],
+            finish_reason=done["finish_reason"],
+        )
 
     def Decide(self, request, context):
         context.abort(
@@ -200,15 +218,25 @@ def enable_reflection(server: grpc.Server) -> None:
     reflection.enable_server_reflection(names, server)
 
 
-def build_server(world: World | None = None) -> grpc.Server:
+def forward_from_env() -> Forward | None:
+    """Seeds from FOUNDRY_ENGINE_FORWARD. Empty means this process hosts nothing."""
+    seeds = parse_seeds(os.environ.get("FOUNDRY_ENGINE_FORWARD", ""))
+    if not seeds:
+        return None
+    return Forward(seeds)
+
+
+def build_server(world: World | None = None, forward: Forward | None = None) -> grpc.Server:
     world = world or World()
+    if forward is None:
+        forward = forward_from_env()
     server = grpc.server(futures.ThreadPoolExecutor(max_workers=8))
     pb_grpc.add_FoundryEngineServicer_to_server(FoundryEngineServicer(world), server)
-    zpb_grpc.add_EngineServicer_to_server(ZndxEngineServicer(world), server)
+    zpb_grpc.add_EngineServicer_to_server(ZndxEngineServicer(world, forward=forward), server)
     # Late import: oip reads refusal from this module.
     from foundry_engine.oip import OipInferenceServicer
 
-    opb_grpc.add_GRPCInferenceServiceServicer_to_server(OipInferenceServicer(), server)
+    opb_grpc.add_GRPCInferenceServiceServicer_to_server(OipInferenceServicer(forward), server)
     enable_reflection(server)
     return server
 

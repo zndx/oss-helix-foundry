@@ -16,10 +16,27 @@ published `signals-engine` package.
 | protocol | `components/signals-protocol`, pinned to `c6213f6` (the Gaius checkout) |
 
 `:51051` is the next lattice port after `signals-hardware` `:50951`. Foundry
-hosts no inference model, so `Status.endpoints` never names `thinking`,
-`instruct`, or the other model capabilities. `Complete` refuses and does not
-forward. `ModelReady` is false. `ModelStreamInfer` is implemented and refuses
-the same way.
+hosts no inference model, so `Status.endpoints` never names `thinking` or
+`instruct`. With `FOUNDRY_ENGINE_FORWARD` set, `Complete`, `ModelInfer` and
+`ModelStreamInfer` forward to a peer that does. One client, `OipClient`,
+speaks `inference.GRPCInferenceService`. A signals peer is chosen with
+`Engine/Status` and then `ModelReady`. A server with no `Engine` face (direct
+OIP) is chosen with `ModelReady` alone. `Complete` lowers onto the same
+`ModelInferRequest` a direct caller builds.
+
+```bash
+FOUNDRY_ENGINE_FORWARD=gaius uv run --project engine --group dev python -m foundry_engine
+```
+
+`gaius` is `127.0.0.1:50051`. A comma-separated `host:port` list is the seed
+list. The first stream frame is `progress` (`phase=routing`); the peer's
+frames follow unchanged.
+
+Founder's turns call this process when foundry is started with
+`foundry.engine.target` (`HELIX_FOUNDRY__ENGINE__TARGET=127.0.0.1:51051`).
+The Go client is `llm.NewOIP`, the same OIP service. The capability is the
+workspace's Questions model name, or `thinking` when none is configured. A
+send is accepted without a workspace provider while that target is set.
 
 The native face lists four components: the site, the API (REST, MCP, and HTTP
 Ask), the ontology agent, and Founder. Founder has no process of its own; it
