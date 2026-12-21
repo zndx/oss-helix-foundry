@@ -26,7 +26,15 @@ in
     pkgs.clang
     pkgs.postgresql_16
     pkgs.dbmate
+    pkgs.uv
   ];
+
+  # The site is the Foundry UI. Node 24 matches package.json engines.
+  languages.javascript = {
+    enable = true;
+    package = pkgs.nodejs_24;
+    pnpm.enable = true;
+  };
 
   # Lab Postgres lattice: 5438 cybersec, 5444 gaius, 5455 signals, 5477 foundry,
   # 5533 atelier, 5555 aegir, 5566 synth, 5599 optagent. This postmaster is the
@@ -57,8 +65,13 @@ in
     SIGNALS_ROOT = "${builtins.getEnv "HOME"}/local/src/wxs/signals";
     KRB5_CONFIG = "${builtins.getEnv "HOME"}/local/src/wxs/signals/.devenv/kdc/krb5.conf";
     SIGNALS_ENGINE_TARGET = "127.0.0.1:50551";
+    SIGNALS_ADVERTISE_HOST = "tinybox.dev.vista.zndx.org";
+    FOUNDRY_ADVERTISE_HOST = "tinybox.dev.vista.zndx.org";
     FOUNDRY_ENGINE_FORWARD = "gaius";
     FOUNDRY_ENGINE_PORT = "51051";
+    FOUNDRY_ENGINE_BIND = "0.0.0.0";
+    FOUNDRY_SITE_URL = "http://127.0.0.1:3000";
+    FOUNDRY_ORIGIN = "http://127.0.0.1:3000";
     PKG_CONFIG_PATH = "${pkgs.openssl.dev}/lib/pkgconfig";
   };
 
@@ -132,6 +145,42 @@ in
       "$DEVENV_ROOT/scripts/warehouse/install_impala_fdw.sh"
     '';
     after = [ "devenv:processes:postgres" "foundry:namespace" ];
+  };
+
+  # Local UI against the mock WFE (signed in as Ada). The Go API still
+  # refuses Postgres, so this is the UI the lab can actually open.
+  processes.foundry-ui = {
+    exec = ''
+      set -euo pipefail
+      cd "$DEVENV_ROOT"
+      if [[ ! -d node_modules/next ]]; then
+        pnpm install --frozen-lockfile
+      fi
+      exec pnpm dev:mock:local
+    '';
+    ready = {
+      exec = "curl -sf -o /dev/null http://127.0.0.1:3000/";
+      initial_delay = 5;
+      period = 3;
+      probe_timeout = 3;
+      failure_threshold = 80;
+    };
+  };
+
+  processes.foundry-engine = {
+    exec = ''
+      set -euo pipefail
+      cd "$DEVENV_ROOT"
+      export PATH="$HOME/.local/bin:$PATH"
+      exec uv run --project engine python -m foundry_engine
+    '';
+    ready = {
+      exec = "bash -c '</dev/tcp/127.0.0.1/51051'";
+      initial_delay = 2;
+      period = 2;
+      probe_timeout = 2;
+      failure_threshold = 30;
+    };
   };
 
   tasks."foundry:dbmate" = {
