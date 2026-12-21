@@ -25,6 +25,7 @@ in
     pkgs.openssl
     pkgs.clang
     pkgs.postgresql_16
+    pkgs.dbmate
   ];
 
   # Lab Postgres lattice: 5438 cybersec, 5444 gaius, 5455 signals, 5477 foundry,
@@ -51,6 +52,7 @@ in
     # App database on this devenv's Postgres. The process refuses to open it:
     # the app store is still mysqlDB. impala_fdw is registered here.
     FOUNDRY_PGPORT = "5477";
+    DATABASE_URL = "postgres://127.0.0.1:5477/helix_foundry?sslmode=disable";
     HELIX_DB_DSN = "postgres://127.0.0.1:5477/helix_foundry?sslmode=disable";
     SIGNALS_ROOT = "${builtins.getEnv "HOME"}/local/src/wxs/signals";
     KRB5_CONFIG = "${builtins.getEnv "HOME"}/local/src/wxs/signals/.devenv/kdc/krb5.conf";
@@ -61,11 +63,13 @@ in
   };
 
   enterShell = ''
-    echo "foundry lab: bucket helix-foundry on RustFS :9010; Postgres :5477 database helix_foundry (impala_fdw); HelixDB :6969 from source"
-    echo "foundry lab: the app store still opens MySQL only, so this DSN is refused until that store exists"
+    echo "foundry lab: Postgres :5477 (dbmate, no MySQL); HelixDB :6969; RustFS bucket helix-foundry"
+    echo "foundry lab: the Go store still speaks MySQL, so it refuses HELIX_DB_DSN until that port lands"
   '';
 
-  processes.helix = {
+  # HelixDB is a devenv process. The build is a task so the process itself
+  # only execs the binary and can be health-checked. No MySQL beside Postgres.
+  tasks."foundry:helix-build" = {
     exec = ''
       set -euo pipefail
       src="${inputs.helixdb}"
@@ -76,20 +80,41 @@ in
       bin="$state/bin/server"
       mark="$state/rev"
       rev="v3.10.0"
-      if [[ ! -x "$bin" || "$(cat "$mark" 2>/dev/null || true)" != "$rev" ]]; then
-        cargo build --locked --manifest-path "$src/Cargo.toml" \
-          --target-dir "$state/target" --release -p server --bin server
-        cp "$state/target/release/server" "$bin"
-        echo "$rev" > "$mark"
+      if [[ -x "$bin" && "$(cat "$mark" 2>/dev/null || true)" == "$rev" ]]; then
+        exit 0
       fi
+      cargo build --locked --manifest-path "$src/Cargo.toml" \
+        --target-dir "$state/target" --release -p server --bin server
+      cp "$state/target/release/server" "$bin"
+      echo "$rev" > "$mark"
+    '';
+    before = [ "devenv:processes:helix" ];
+  };
+
+  processes.helix = {
+    exec = ''
+      set -euo pipefail
+      bin="''${DEVENV_STATE}/helix/bin/server"
+      if [[ ! -x "$bin" ]]; then
+        echo "HelixDB binary missing. devenv runs foundry:helix-build before this process." >&2
+        exit 1
+      fi
+      mkdir -p "${helixData}"
       export HELIX_DATA_DIR="${helixData}"
       export HELIX_HTTP_ADDR="127.0.0.1:6969"
       export HELIX_GRPC_ADDR="127.0.0.1:6970"
       export DB_PATH="db/"
       export RUST_LOG="''${RUST_LOG:-server=info,db=info,slatedb=info}"
-      cd "$state"
+      cd "''${DEVENV_STATE}/helix"
       exec "$bin"
     '';
+    ready = {
+      exec = "curl -sf -o /dev/null http://127.0.0.1:6969/healthz";
+      initial_delay = 2;
+      period = 2;
+      probe_timeout = 2;
+      failure_threshold = 30;
+    };
   };
 
   tasks."foundry:namespace" = {
@@ -107,6 +132,13 @@ in
       "$DEVENV_ROOT/scripts/warehouse/install_impala_fdw.sh"
     '';
     after = [ "devenv:processes:postgres" "foundry:namespace" ];
-    before = [ "devenv:processes:helix" ];
+  };
+
+  tasks."foundry:dbmate" = {
+    exec = ''
+      set -euo pipefail
+      dbmate --url "$DATABASE_URL" --migrations-dir "$DEVENV_ROOT/db/migrations" --no-dump-schema up
+    '';
+    after = [ "devenv:processes:postgres" "foundry:namespace" ];
   };
 }
