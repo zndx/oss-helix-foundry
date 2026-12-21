@@ -1,0 +1,1436 @@
+// Package pgdialect runs Foundry's MySQL statements on Postgres.
+//
+// The store and the directory still write MySQL (NOW(6), "?", INSERT IGNORE,
+// ON DUPLICATE KEY UPDATE, JSON_EXTRACT, UNHEX(SHA2(...))). Hosted Helix keeps
+// that SQL and the goose files. A lab database whose schema came from dbmate
+// is Postgres, so the driver rewrites each statement before pgx sees it.
+//
+// Identity hashes match the baseline's generated columns:
+// decode(md5(coalesce(arg::text,”) || E'\x1f' || ...), 'hex'), not
+// SHA2(JSON_ARRAY(...)). Other SHA2 calls use pgcrypto's digest.
+//
+// ON DUPLICATE KEY UPDATE that only assigns a column to itself becomes
+// ON CONFLICT DO NOTHING, which covers every unique index. Any other update
+// needs a conflict target. The driver adds the primary key when the INSERT
+// writes every one of its columns, otherwise the one unique index those
+// columns cover. Two indexes that both qualify and neither is that primary
+// key is not guessed: the statement is left without a target and Postgres
+// rejects it.
+//
+// Not rewritten, so a statement that uses one fails on Postgres: FIELD,
+// JSON_OBJECT, JSON_CONTAINS, CONV, GROUP_CONCAT, and LIMIT offset, count.
+package pgdialect
+
+import (
+	"fmt"
+	"strings"
+	"unicode"
+)
+
+// IsPostgresDSN reports whether dsn is a Postgres URL the lab store opens.
+func IsPostgresDSN(dsn string) bool {
+	s := strings.ToLower(strings.TrimSpace(dsn))
+	return strings.HasPrefix(s, "postgres://") || strings.HasPrefix(s, "postgresql://")
+}
+
+// Rewrite turns one MySQL statement into SQL Postgres accepts. Placeholders
+// become $1, $2, ... in the order they appear outside strings and comments.
+func Rewrite(query string) string {
+	q := dropIndexHints(query)
+	q = dropFromDual(q)
+	q, ignored := dropInsertIgnore(q)
+	q = rewriteDuplicateKey(q)
+	if ignored && !containsFold(q, "ON CONFLICT") {
+		q = strings.TrimRight(q, " \t\r\n") + " ON CONFLICT DO NOTHING"
+	}
+	q = rewriteNullSafe(q)
+	q = rewriteDeleteOrdered(q)
+	q = rewriteUpdateJoin(q)
+	return (&parser{s: q}).run()
+}
+
+// InsertSpec is the table and column list of the statement's INSERT, when
+// it has both. The driver uses them to choose an ON CONFLICT target.
+func InsertSpec(query string) (table string, cols []string, ok bool) {
+	s := query
+	lower := strings.ToLower(s)
+	at := strings.Index(lower, "insert")
+	if at < 0 {
+		return "", nil, false
+	}
+	rest := strings.TrimSpace(s[at+len("insert"):])
+	low := strings.ToLower(rest)
+	if !strings.HasPrefix(low, "into") {
+		return "", nil, false
+	}
+	rest = strings.TrimSpace(rest[len("into"):])
+	name, rest, ok := takeIdent(rest)
+	if !ok {
+		return "", nil, false
+	}
+	rest = strings.TrimSpace(rest)
+	if !strings.HasPrefix(rest, "(") {
+		return "", nil, false
+	}
+	end := matchParen(rest, 0)
+	if end < 0 {
+		return "", nil, false
+	}
+	for _, part := range splitArgs(rest[1:end]) {
+		col, _, ok := takeIdent(strings.TrimSpace(part))
+		if !ok {
+			return "", nil, false
+		}
+		cols = append(cols, col)
+	}
+	if len(cols) == 0 {
+		return "", nil, false
+	}
+	return name, cols, true
+}
+
+// WithConflictTarget sets the column list on the first ON CONFLICT DO UPDATE
+// that names none. cols empty leaves query unchanged.
+func WithConflictTarget(query string, cols []string) string {
+	if len(cols) == 0 {
+		return query
+	}
+	const mark = "ON CONFLICT DO UPDATE"
+	at := strings.Index(query, mark)
+	if at < 0 {
+		return query
+	}
+	return query[:at] + "ON CONFLICT (" + strings.Join(cols, ", ") + ") DO UPDATE" + query[at+len(mark):]
+}
+
+func dropIndexHints(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	i := 0
+	for i < len(s) {
+		if advance, ok := copyLiteral(&b, s, i); ok {
+			i = advance
+			continue
+		}
+		if _, next, ok := keywordAt(s, i, "force"); ok && indexHint(s, next) {
+			dropLastSpace(&b)
+			i = skipIndexHint(s, next)
+			continue
+		}
+		if _, next, ok := keywordAt(s, i, "use"); ok && indexHint(s, next) {
+			dropLastSpace(&b)
+			i = skipIndexHint(s, next)
+			continue
+		}
+		b.WriteByte(s[i])
+		i++
+	}
+	return b.String()
+}
+
+func indexHint(s string, i int) bool {
+	i = skipSpace(s, i)
+	_, next, ok := keywordAt(s, i, "index")
+	return ok && next <= len(s)
+}
+
+func skipIndexHint(s string, i int) int {
+	i = skipSpace(s, i)
+	_, i, _ = keywordAt(s, i, "index")
+	i = skipSpace(s, i)
+	if i < len(s) && s[i] == '(' {
+		if end := matchParen(s, i); end >= 0 {
+			return end + 1
+		}
+	}
+	return i
+}
+
+func dropFromDual(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	depth := 0
+	i := 0
+	for i < len(s) {
+		if advance, ok := copyLiteral(&b, s, i); ok {
+			i = advance
+			continue
+		}
+		switch s[i] {
+		case '(':
+			depth++
+		case ')':
+			if depth > 0 {
+				depth--
+			}
+		}
+		if depth == 0 {
+			if _, next, ok := keywordAt(s, i, "from"); ok {
+				j := skipSpace(s, next)
+				if _, after, ok := keywordAt(s, j, "dual"); ok {
+					dropLastSpace(&b)
+					i = after
+					continue
+				}
+			}
+		}
+		b.WriteByte(s[i])
+		i++
+	}
+	return b.String()
+}
+
+// dropInsertIgnore removes a top-level INSERT IGNORE and reports that it did,
+// so the caller can add ON CONFLICT DO NOTHING.
+func dropInsertIgnore(s string) (string, bool) {
+	var b strings.Builder
+	b.Grow(len(s))
+	depth := 0
+	removed := false
+	i := 0
+	for i < len(s) {
+		if advance, ok := copyLiteral(&b, s, i); ok {
+			i = advance
+			continue
+		}
+		switch s[i] {
+		case '(':
+			depth++
+		case ')':
+			if depth > 0 {
+				depth--
+			}
+		}
+		if depth == 0 {
+			if _, next, ok := keywordAt(s, i, "insert"); ok {
+				j := skipSpace(s, next)
+				if _, after, ok := keywordAt(s, j, "ignore"); ok {
+					b.WriteString(s[i:next])
+					i = after
+					removed = true
+					continue
+				}
+			}
+		}
+		b.WriteByte(s[i])
+		i++
+	}
+	return b.String(), removed
+}
+
+func rewriteDuplicateKey(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	depth := 0
+	i := 0
+	for i < len(s) {
+		if advance, ok := copyLiteral(&b, s, i); ok {
+			i = advance
+			continue
+		}
+		switch s[i] {
+		case '(':
+			depth++
+		case ')':
+			if depth > 0 {
+				depth--
+			}
+		}
+		if depth == 0 {
+			if end, ok := duplicateKeyAt(s, i); ok {
+				set := replaceValuesFunc(strings.TrimSpace(s[end:]))
+				if noOpSet(set) {
+					b.WriteString("ON CONFLICT DO NOTHING")
+				} else {
+					b.WriteString("ON CONFLICT DO UPDATE SET ")
+					b.WriteString(set)
+				}
+				return b.String()
+			}
+		}
+		b.WriteByte(s[i])
+		i++
+	}
+	return b.String()
+}
+
+// duplicateKeyAt reports the index just after ON DUPLICATE KEY UPDATE when
+// those words start at i.
+func duplicateKeyAt(s string, i int) (int, bool) {
+	words := []string{"on", "duplicate", "key", "update"}
+	j := i
+	for n, word := range words {
+		if n > 0 {
+			if j >= len(s) || !unicode.IsSpace(rune(s[j])) {
+				return 0, false
+			}
+			j = skipSpace(s, j)
+		}
+		_, next, ok := keywordAt(s, j, word)
+		if !ok {
+			return 0, false
+		}
+		j = next
+	}
+	return j, true
+}
+
+func replaceValuesFunc(set string) string {
+	var b strings.Builder
+	i := 0
+	for i < len(set) {
+		if advance, ok := copyLiteral(&b, set, i); ok {
+			i = advance
+			continue
+		}
+		if _, next, ok := keywordAt(set, i, "values"); ok {
+			j := skipSpace(set, next)
+			if j < len(set) && set[j] == '(' {
+				if end := matchParen(set, j); end >= 0 {
+					inner := strings.TrimSpace(set[j+1 : end])
+					if col, rest, ok := takeIdent(inner); ok && strings.TrimSpace(rest) == "" {
+						b.WriteString("EXCLUDED.")
+						b.WriteString(col)
+						i = end + 1
+						continue
+					}
+				}
+			}
+		}
+		b.WriteByte(set[i])
+		i++
+	}
+	return b.String()
+}
+
+func noOpSet(set string) bool {
+	set = stripComments(set)
+	parts := splitArgs(set)
+	if len(parts) == 0 {
+		return false
+	}
+	for _, part := range parts {
+		left, right, ok := strings.Cut(part, "=")
+		if !ok {
+			return false
+		}
+		a, _, oka := takeIdent(strings.TrimSpace(left))
+		b, rest, okb := takeIdent(strings.TrimSpace(right))
+		if !oka || !okb || !strings.EqualFold(a, b) || strings.TrimSpace(rest) != "" {
+			return false
+		}
+	}
+	return true
+}
+
+func stripComments(s string) string {
+	var b strings.Builder
+	i := 0
+	for i < len(s) {
+		if i+1 < len(s) && s[i] == '-' && s[i+1] == '-' {
+			for i < len(s) && s[i] != '\n' {
+				i++
+			}
+			continue
+		}
+		if i+1 < len(s) && s[i] == '/' && s[i+1] == '*' {
+			i += 2
+			for i+1 < len(s) && !(s[i] == '*' && s[i+1] == '/') {
+				i++
+			}
+			if i+1 < len(s) {
+				i += 2
+			}
+			continue
+		}
+		b.WriteByte(s[i])
+		i++
+	}
+	return b.String()
+}
+
+type parser struct {
+	s string
+	i int
+	b strings.Builder
+	n int
+}
+
+func (p *parser) run() string {
+	p.b.Grow(len(p.s))
+	for p.i < len(p.s) {
+		if p.copyLiteral() {
+			continue
+		}
+		if p.s[p.i] == '?' {
+			p.n++
+			fmt.Fprintf(&p.b, "$%d", p.n)
+			p.i++
+			continue
+		}
+		if p.s[p.i] == '`' {
+			p.copyBacktick()
+			continue
+		}
+		if isIdentStart(p.s[p.i]) {
+			p.ident()
+			continue
+		}
+		p.b.WriteByte(p.s[p.i])
+		p.i++
+	}
+	return p.b.String()
+}
+
+func (p *parser) copyLiteral() bool {
+	advance, ok := copyLiteral(&p.b, p.s, p.i)
+	if ok {
+		p.i = advance
+	}
+	return ok
+}
+
+func (p *parser) copyBacktick() {
+	p.i++ // opening
+	start := p.i
+	for p.i < len(p.s) && p.s[p.i] != '`' {
+		p.i++
+	}
+	p.b.WriteByte('"')
+	p.b.WriteString(p.s[start:p.i])
+	p.b.WriteByte('"')
+	if p.i < len(p.s) {
+		p.i++ // closing
+	}
+}
+
+func (p *parser) ident() {
+	start := p.i
+	p.i++
+	for p.i < len(p.s) && isIdentCont(p.s[p.i]) {
+		p.i++
+	}
+	word := p.s[start:p.i]
+	if p.i < len(p.s) && p.s[p.i] == '(' && knownCall(word) {
+		p.call(word)
+		return
+	}
+	if strings.EqualFold(word, "interval") && p.interval() {
+		return
+	}
+	p.b.WriteString(word)
+}
+
+func knownCall(word string) bool {
+	switch strings.ToLower(word) {
+	case "now", "utc_timestamp", "ifnull", "if", "json_extract", "json_unquote",
+		"json_quote", "json_remove", "cast", "unhex", "date":
+		return true
+	default:
+		return false
+	}
+}
+
+func (p *parser) call(name string) {
+	end := matchParen(p.s, p.i)
+	if end < 0 {
+		p.b.WriteString(name)
+		return
+	}
+	body := p.s[p.i+1 : end]
+	p.i = end + 1
+	switch strings.ToLower(name) {
+	case "now", "utc_timestamp":
+		p.b.WriteString("clock_timestamp()")
+	case "ifnull":
+		args := splitArgs(body)
+		p.b.WriteString("COALESCE(")
+		p.writeArgs(args)
+		p.b.WriteByte(')')
+	case "if":
+		args := splitArgs(body)
+		if len(args) != 3 {
+			p.writeRawCall(name, body)
+			return
+		}
+		p.b.WriteString("CASE WHEN ")
+		p.writeFragment(args[0])
+		p.b.WriteString(" THEN ")
+		p.writeFragment(args[1])
+		p.b.WriteString(" ELSE ")
+		p.writeFragment(args[2])
+		p.b.WriteString(" END")
+	case "json_unquote":
+		p.jsonUnquote(body)
+	case "json_extract":
+		p.jsonExtract(body, false)
+	case "json_remove":
+		p.jsonRemove(body)
+	case "json_quote":
+		args := splitArgs(body)
+		if len(args) != 1 {
+			p.writeRawCall(name, body)
+			return
+		}
+		p.b.WriteString("to_jsonb(")
+		p.writeFragment(args[0])
+		p.b.WriteString(")::text")
+	case "cast":
+		p.cast(body)
+	case "unhex":
+		p.unhex(body)
+	case "date":
+		args := splitArgs(body)
+		if len(args) != 1 {
+			p.writeRawCall(name, body)
+			return
+		}
+		p.b.WriteByte('(')
+		p.writeFragment(args[0])
+		p.b.WriteString(")::date")
+	default:
+		p.writeRawCall(name, body)
+	}
+}
+
+func (p *parser) writeArgs(args []string) {
+	for i, arg := range args {
+		if i > 0 {
+			p.b.WriteString(", ")
+		}
+		p.writeFragment(arg)
+	}
+}
+
+func (p *parser) writeRawCall(name, body string) {
+	p.b.WriteString(name)
+	p.b.WriteByte('(')
+	p.writeFragment(body)
+	p.b.WriteByte(')')
+}
+
+func (p *parser) writeFragment(s string) {
+	p.b.WriteString(p.fragment(s))
+}
+
+func (p *parser) jsonUnquote(body string) {
+	args := splitArgs(body)
+	if len(args) == 1 {
+		if expr, path, ok := jsonExtractOf(args[0]); ok {
+			if pg, ok := pgPath(path); ok {
+				p.b.WriteByte('(')
+				p.writeFragment(expr)
+				p.b.WriteString(")#>>'" + pg + "'")
+				return
+			}
+		}
+	}
+	p.writeRawCall("json_unquote", body)
+}
+
+func (p *parser) jsonRemove(body string) {
+	args := splitArgs(body)
+	if len(args) < 2 {
+		p.writeRawCall("json_remove", body)
+		return
+	}
+	expr := p.fragment(args[0])
+	for _, path := range args[1:] {
+		pg, ok := pgPath(path)
+		if !ok {
+			p.writeRawCall("json_remove", body)
+			return
+		}
+		expr = "(" + expr + " #- '" + pg + "')"
+	}
+	p.b.WriteString(expr)
+}
+
+func (p *parser) fragment(s string) string {
+	sub := &parser{s: s, n: p.n}
+	sub.run()
+	p.n = sub.n
+	return sub.b.String()
+}
+
+func (p *parser) jsonExtract(body string, text bool) {
+	args := splitArgs(body)
+	if len(args) != 2 {
+		p.writeRawCall("json_extract", body)
+		return
+	}
+	pg, ok := pgPath(args[1])
+	if !ok {
+		p.writeRawCall("json_extract", body)
+		return
+	}
+	op := "#>"
+	if text {
+		op = "#>>"
+	}
+	p.b.WriteByte('(')
+	p.writeFragment(args[0])
+	p.b.WriteString(")" + op + "'" + pg + "'")
+}
+
+func (p *parser) cast(body string) {
+	expr, typ, ok := splitAs(body)
+	if !ok {
+		p.writeRawCall("cast", body)
+		return
+	}
+	mapped, kind := mapCastType(typ)
+	if kind == "int" {
+		if inner, path, ok := jsonExtractOf(expr); ok {
+			if pg, ok := pgPath(path); ok {
+				p.b.WriteString("((")
+				p.writeFragment(inner)
+				p.b.WriteString(")#>>'" + pg + "')::bigint")
+				return
+			}
+		}
+	}
+	p.b.WriteString("CAST(")
+	p.writeFragment(expr)
+	p.b.WriteString(" AS " + mapped + ")")
+}
+
+func (p *parser) unhex(body string) {
+	args := splitArgs(body)
+	if len(args) != 1 {
+		p.writeRawCall("unhex", body)
+		return
+	}
+	if inner, ok := sha256Of(args[0]); ok {
+		if list, ok := jsonArrayOf(inner); ok {
+			p.b.WriteString("decode(md5(")
+			for i, arg := range list {
+				if i > 0 {
+					p.b.WriteString(" || E'\\x1f' || ")
+				}
+				p.b.WriteString("coalesce((")
+				p.writeFragment(arg)
+				p.b.WriteString(")::text, '')")
+			}
+			p.b.WriteString("), 'hex')")
+			return
+		}
+		p.b.WriteString("digest((")
+		p.writeFragment(inner)
+		p.b.WriteString(")::text, 'sha256')")
+		return
+	}
+	p.b.WriteString("decode(")
+	p.writeFragment(args[0])
+	p.b.WriteString(", 'hex')")
+}
+
+// interval rewrites INTERVAL <n|?> <unit> and reports whether it did.
+// The word INTERVAL is not yet written. p.i is just after it.
+func (p *parser) interval() bool {
+	j := skipSpace(p.s, p.i)
+	ph := false
+	var num string
+	if j < len(p.s) && p.s[j] == '?' {
+		ph = true
+		j++
+	} else if j < len(p.s) && p.s[j] >= '0' && p.s[j] <= '9' {
+		k := j
+		for k < len(p.s) && p.s[k] >= '0' && p.s[k] <= '9' {
+			k++
+		}
+		num = p.s[j:k]
+		j = k
+	} else {
+		return false
+	}
+	j = skipSpace(p.s, j)
+	unitStart := j
+	for j < len(p.s) && isIdentCont(p.s[j]) {
+		j++
+	}
+	unit, ok := intervalUnit(p.s[unitStart:j])
+	if !ok {
+		return false
+	}
+	p.i = j
+	if ph {
+		p.n++
+		fmt.Fprintf(&p.b, "($%d * INTERVAL '1 %s')", p.n, unit)
+		return true
+	}
+	fmt.Fprintf(&p.b, "INTERVAL '%s %s'", num, unit)
+	return true
+}
+
+func intervalUnit(word string) (string, bool) {
+	switch strings.ToLower(word) {
+	case "microsecond", "second", "minute", "hour", "day", "week", "month", "year":
+		return strings.ToLower(word), true
+	default:
+		return "", false
+	}
+}
+
+func jsonExtractOf(expr string) (inner, path string, ok bool) {
+	body, ok := called(expr, "json_extract")
+	if !ok {
+		return "", "", false
+	}
+	args := splitArgs(body)
+	if len(args) != 2 {
+		return "", "", false
+	}
+	return args[0], args[1], true
+}
+
+func sha256Of(expr string) (string, bool) {
+	body, ok := called(expr, "sha2")
+	if !ok {
+		return "", false
+	}
+	args := splitArgs(body)
+	if len(args) != 2 || strings.TrimSpace(args[1]) != "256" {
+		return "", false
+	}
+	return args[0], true
+}
+
+func jsonArrayOf(expr string) ([]string, bool) {
+	expr = strings.TrimSpace(expr)
+	if body, ok := called(expr, "cast"); ok {
+		inner, typ, ok := splitAs(body)
+		if !ok || !isTextType(typ) {
+			return nil, false
+		}
+		expr = inner
+	}
+	body, ok := called(expr, "json_array")
+	if !ok {
+		return nil, false
+	}
+	return splitArgs(body), true
+}
+
+func called(expr, name string) (string, bool) {
+	expr = strings.TrimSpace(expr)
+	if len(expr) < len(name)+2 || !strings.EqualFold(expr[:len(name)], name) {
+		return "", false
+	}
+	rest := strings.TrimSpace(expr[len(name):])
+	if len(rest) < 2 || rest[0] != '(' {
+		return "", false
+	}
+	end := matchParen(rest, 0)
+	if end != len(rest)-1 {
+		return "", false
+	}
+	return rest[1:end], true
+}
+
+func splitAs(body string) (expr, typ string, ok bool) {
+	depth := 0
+	inStr := false
+	for i := 0; i < len(body); i++ {
+		c := body[i]
+		if inStr {
+			if c == '\\' && i+1 < len(body) {
+				i++
+				continue
+			}
+			if c == '\'' {
+				if i+1 < len(body) && body[i+1] == '\'' {
+					i++
+					continue
+				}
+				inStr = false
+			}
+			continue
+		}
+		switch c {
+		case '\'':
+			inStr = true
+		case '(':
+			depth++
+		case ')':
+			if depth > 0 {
+				depth--
+			}
+		}
+		if depth == 0 && hasWordAt(body, i, "as") {
+			return strings.TrimSpace(body[:i]), strings.TrimSpace(body[i+2:]), true
+		}
+	}
+	return "", "", false
+}
+
+func mapCastType(typ string) (string, string) {
+	t := strings.ToLower(strings.TrimSpace(typ))
+	switch t {
+	case "json":
+		return "jsonb", "json"
+	case "signed", "unsigned", "signed integer":
+		return "bigint", "int"
+	case "char", "character", "varchar", "text", "character varying":
+		return "text", "text"
+	case "date":
+		return "date", "date"
+	case "datetime", "timestamp":
+		return "timestamptz", "time"
+	default:
+		return typ, ""
+	}
+}
+
+func isTextType(typ string) bool {
+	switch strings.ToLower(strings.TrimSpace(typ)) {
+	case "char", "character", "varchar", "text", "character varying":
+		return true
+	default:
+		return false
+	}
+}
+
+// pgPath turns a MySQL '$.a.b' literal into a Postgres '{a,b}' path.
+// Wildcards and indexes are left untranslated.
+func pgPath(lit string) (string, bool) {
+	lit = strings.TrimSpace(lit)
+	if len(lit) < 2 || lit[0] != '\'' || lit[len(lit)-1] != '\'' {
+		return "", false
+	}
+	raw := lit[1 : len(lit)-1]
+	if !strings.HasPrefix(raw, "$.") {
+		return "", false
+	}
+	raw = raw[2:]
+	if raw == "" || strings.ContainsAny(raw, "[]*\"'\\") {
+		return "", false
+	}
+	parts := strings.Split(raw, ".")
+	for _, part := range parts {
+		if part == "" {
+			return "", false
+		}
+		for _, r := range part {
+			if !unicode.IsLetter(r) && !unicode.IsDigit(r) && r != '_' {
+				return "", false
+			}
+		}
+	}
+	return "{" + strings.Join(parts, ",") + "}", true
+}
+
+func splitArgs(body string) []string {
+	var args []string
+	depth := 0
+	inStr := false
+	start := 0
+	for i := 0; i < len(body); i++ {
+		c := body[i]
+		if inStr {
+			if c == '\\' && i+1 < len(body) {
+				i++
+				continue
+			}
+			if c == '\'' {
+				if i+1 < len(body) && body[i+1] == '\'' {
+					i++
+					continue
+				}
+				inStr = false
+			}
+			continue
+		}
+		switch c {
+		case '\'':
+			inStr = true
+		case '(':
+			depth++
+		case ')':
+			if depth > 0 {
+				depth--
+			}
+		case ',':
+			if depth == 0 {
+				args = append(args, strings.TrimSpace(body[start:i]))
+				start = i + 1
+			}
+		}
+	}
+	if strings.TrimSpace(body[start:]) != "" || len(args) > 0 {
+		args = append(args, strings.TrimSpace(body[start:]))
+	}
+	return args
+}
+
+func matchParen(s string, open int) int {
+	if open >= len(s) || s[open] != '(' {
+		return -1
+	}
+	depth := 0
+	inStr := false
+	for i := open; i < len(s); i++ {
+		c := s[i]
+		if inStr {
+			if c == '\\' && i+1 < len(s) {
+				i++
+				continue
+			}
+			if c == '\'' {
+				if i+1 < len(s) && s[i+1] == '\'' {
+					i++
+					continue
+				}
+				inStr = false
+			}
+			continue
+		}
+		switch c {
+		case '\'':
+			inStr = true
+		case '(':
+			depth++
+		case ')':
+			depth--
+			if depth == 0 {
+				return i
+			}
+		}
+	}
+	return -1
+}
+
+// copyLiteral copies a string or comment starting at i and reports how far
+// it got. ok is false when s[i] is not one.
+func copyLiteral(b *strings.Builder, s string, i int) (int, bool) {
+	if i >= len(s) {
+		return i, false
+	}
+	if s[i] == '\'' {
+		b.WriteByte('\'')
+		i++
+		for i < len(s) {
+			if s[i] == '\\' && i+1 < len(s) {
+				b.WriteByte(s[i])
+				b.WriteByte(s[i+1])
+				i += 2
+				continue
+			}
+			b.WriteByte(s[i])
+			if s[i] == '\'' {
+				if i+1 < len(s) && s[i+1] == '\'' {
+					b.WriteByte(s[i+1])
+					i += 2
+					continue
+				}
+				return i + 1, true
+			}
+			i++
+		}
+		return i, true
+	}
+	if i+1 < len(s) && s[i] == '-' && s[i+1] == '-' {
+		for i < len(s) && s[i] != '\n' {
+			b.WriteByte(s[i])
+			i++
+		}
+		return i, true
+	}
+	if i+1 < len(s) && s[i] == '/' && s[i+1] == '*' {
+		b.WriteString("/*")
+		i += 2
+		for i+1 < len(s) && !(s[i] == '*' && s[i+1] == '/') {
+			b.WriteByte(s[i])
+			i++
+		}
+		if i+1 < len(s) {
+			b.WriteString("*/")
+			i += 2
+		}
+		return i, true
+	}
+	return i, false
+}
+
+func keywordAt(s string, i int, word string) (string, int, bool) {
+	if i > 0 && isIdentCont(s[i-1]) {
+		return "", 0, false
+	}
+	if i+len(word) > len(s) || !strings.EqualFold(s[i:i+len(word)], word) {
+		return "", 0, false
+	}
+	if i+len(word) < len(s) && isIdentCont(s[i+len(word)]) {
+		return "", 0, false
+	}
+	return s[i : i+len(word)], i + len(word), true
+}
+
+func hasWordAt(s string, i int, word string) bool {
+	_, _, ok := keywordAt(s, i, word)
+	return ok
+}
+
+func takeIdent(s string) (string, string, bool) {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return "", "", false
+	}
+	if s[0] == '`' || s[0] == '"' {
+		q := s[0]
+		end := strings.IndexByte(s[1:], q)
+		if end < 0 {
+			return "", "", false
+		}
+		return s[1 : 1+end], s[2+end:], true
+	}
+	if !isIdentStart(s[0]) {
+		return "", "", false
+	}
+	i := 1
+	for i < len(s) && isIdentCont(s[i]) {
+		i++
+	}
+	return s[:i], s[i:], true
+}
+
+func skipSpace(s string, i int) int {
+	for i < len(s) && unicode.IsSpace(rune(s[i])) {
+		i++
+	}
+	return i
+}
+
+func isIdentStart(c byte) bool {
+	return c == '_' || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')
+}
+
+func isIdentCont(c byte) bool {
+	return isIdentStart(c) || (c >= '0' && c <= '9')
+}
+
+func containsFold(s, sub string) bool {
+	return strings.Contains(strings.ToUpper(s), strings.ToUpper(sub))
+}
+
+// rewriteNullSafe turns MySQL's NULL-safe <=> into IS NOT DISTINCT FROM.
+// The operands it wraps are one value each: an ident (dotted), a call, a
+// parenthesized expression, a string, a number, or a placeholder.
+func rewriteNullSafe(s string) string {
+	var b strings.Builder
+	b.Grow(len(s) + 32)
+	i := 0
+	for i < len(s) {
+		if advance, ok := copyLiteral(&b, s, i); ok {
+			i = advance
+			continue
+		}
+		if i+3 <= len(s) && s[i:i+3] == "<=>" {
+			left, okL := operandBefore(s, i)
+			_, end, okR := operandAfter(s, i+3)
+			if okL && okR && left < i {
+				cur := b.String()
+				cut := len(cur) - (i - left)
+				if cut >= 0 && cut <= len(cur) {
+					b.Reset()
+					b.WriteString(cur[:cut])
+					b.WriteString("(" + strings.TrimSpace(s[left:i]) + ") IS NOT DISTINCT FROM (" + strings.TrimSpace(s[i+3:end]) + ")")
+					i = end
+					continue
+				}
+			}
+		}
+		b.WriteByte(s[i])
+		i++
+	}
+	return b.String()
+}
+
+func operandBefore(s string, op int) (int, bool) {
+	j := op
+	for j > 0 && unicode.IsSpace(rune(s[j-1])) {
+		j--
+	}
+	if j == 0 {
+		return 0, false
+	}
+	return takeBack(s, j)
+}
+
+func takeBack(s string, end int) (int, bool) {
+	c := s[end-1]
+	switch {
+	case c == ')':
+		open := parenOpen(s, end-1)
+		if open < 0 {
+			return 0, false
+		}
+		k := open
+		for k > 0 && unicode.IsSpace(rune(s[k-1])) {
+			k--
+		}
+		for k > 0 && isIdentCont(s[k-1]) {
+			k--
+		}
+		return k, true
+	case c == '\'':
+		i := end - 1
+		for i > 0 {
+			i--
+			if s[i] == '\'' {
+				if i > 0 && s[i-1] == '\'' {
+					i--
+					continue
+				}
+				return i, true
+			}
+		}
+		return 0, false
+	case c == '?':
+		return end - 1, true
+	case isIdentCont(c):
+		i := end
+		for i > 0 && (isIdentCont(s[i-1]) || s[i-1] == '.') {
+			i--
+		}
+		return i, true
+	default:
+		return 0, false
+	}
+}
+
+func operandAfter(s string, start int) (string, int, bool) {
+	j := skipSpace(s, start)
+	if j >= len(s) {
+		return "", 0, false
+	}
+	switch {
+	case s[j] == '?':
+		return s[j : j+1], j + 1, true
+	case s[j] == '\'':
+		var b strings.Builder
+		end, ok := copyLiteral(&b, s, j)
+		if !ok {
+			return "", 0, false
+		}
+		return b.String(), end, true
+	case s[j] == '(':
+		end := matchParen(s, j)
+		if end < 0 {
+			return "", 0, false
+		}
+		return s[j : end+1], end + 1, true
+	case isIdentStart(s[j]):
+		i := j + 1
+		for i < len(s) && (isIdentCont(s[i]) || s[i] == '.') {
+			i++
+		}
+		k := skipSpace(s, i)
+		if k < len(s) && s[k] == '(' {
+			if end := matchParen(s, k); end >= 0 {
+				return s[j : end+1], end + 1, true
+			}
+		}
+		return s[j:i], i, true
+	case s[j] >= '0' && s[j] <= '9':
+		i := j + 1
+		for i < len(s) && ((s[i] >= '0' && s[i] <= '9') || s[i] == '.') {
+			i++
+		}
+		return s[j:i], i, true
+	default:
+		return "", 0, false
+	}
+}
+
+func parenOpen(s string, close int) int {
+	depth := 0
+	inStr := false
+	var stack []int
+	for i := 0; i <= close && i < len(s); i++ {
+		c := s[i]
+		if inStr {
+			if c == '\\' && i+1 < len(s) {
+				i++
+				continue
+			}
+			if c == '\'' {
+				if i+1 < len(s) && s[i+1] == '\'' {
+					i++
+					continue
+				}
+				inStr = false
+			}
+			continue
+		}
+		switch c {
+		case '\'':
+			inStr = true
+		case '(':
+			stack = append(stack, i)
+			depth++
+		case ')':
+			if len(stack) == 0 {
+				return -1
+			}
+			open := stack[len(stack)-1]
+			stack = stack[:len(stack)-1]
+			depth--
+			if i == close {
+				return open
+			}
+		}
+	}
+	if depth != 0 {
+		return -1
+	}
+	return -1
+}
+
+// rewriteDeleteOrdered turns MySQL's DELETE ... ORDER BY ... LIMIT into a
+// ctid filter. Postgres has no ORDER BY on DELETE.
+func rewriteDeleteOrdered(s string) string {
+	lead := len(s) - len(strings.TrimLeft(s, " \t\r\n"))
+	out, ok := deleteOrdered(s[lead:])
+	if !ok {
+		return s
+	}
+	return s[:lead] + out
+}
+
+func deleteOrdered(s string) (string, bool) {
+	i := 0
+	_, next, ok := keywordAt(s, i, "delete")
+	if !ok {
+		return "", false
+	}
+	i = skipSpace(s, next)
+	_, next, ok = keywordAt(s, i, "from")
+	if !ok {
+		return "", false
+	}
+	i = skipSpace(s, next)
+	table, n, ok := readIdentAt(s, i)
+	if !ok {
+		return "", false
+	}
+	i = skipSpace(s, n)
+	_, next, ok = keywordAt(s, i, "where")
+	if !ok {
+		return "", false
+	}
+	i = skipSpace(s, next)
+	chunk, at, ok := readUntilKeyword(s, i, "order", "limit")
+	if !ok {
+		return "", false
+	}
+	cond := chunk
+	order := ""
+	if _, _, isOrder := keywordAt(s, at, "order"); isOrder {
+		at = skipSpace(s, at+len("order"))
+		_, next, ok = keywordAt(s, at, "by")
+		if !ok {
+			return "", false
+		}
+		at = skipSpace(s, next)
+		order, at, ok = readUntilKeyword(s, at, "limit")
+		if !ok {
+			return "", false
+		}
+	}
+	_, next, ok = keywordAt(s, at, "limit")
+	if !ok {
+		return "", false
+	}
+	limit := strings.TrimSpace(s[next:])
+	if limit == "" || strings.TrimSpace(cond) == "" {
+		return "", false
+	}
+	inner := "SELECT ctid FROM " + table + " WHERE " + strings.TrimSpace(cond)
+	if strings.TrimSpace(order) != "" {
+		inner += " ORDER BY " + strings.TrimSpace(order)
+	}
+	inner += " LIMIT " + limit
+	return "DELETE FROM " + table + " WHERE ctid IN (" + inner + ")", true
+}
+
+// rewriteUpdateJoin turns a single-table MySQL UPDATE ... JOIN into
+// UPDATE ... FROM. A SET that writes another joined table is left as MySQL,
+// because one Postgres UPDATE changes one table.
+func rewriteUpdateJoin(s string) string {
+	lead := len(s) - len(strings.TrimLeft(s, " \t\r\n"))
+	out, ok := updateJoin(s[lead:])
+	if !ok {
+		return s
+	}
+	return s[:lead] + out
+}
+
+func updateJoin(s string) (string, bool) {
+	i := 0
+	_, next, ok := keywordAt(s, i, "update")
+	if !ok {
+		return "", false
+	}
+	i = skipSpace(s, next)
+	table, n, ok := readIdentAt(s, i)
+	if !ok {
+		return "", false
+	}
+	i = skipSpace(s, n)
+	alias, n, ok := readIdentAt(s, i)
+	if !ok || strings.EqualFold(alias, "set") || strings.EqualFold(alias, "join") {
+		return "", false
+	}
+	i = skipSpace(s, n)
+	if _, _, ok := keywordAt(s, i, "join"); !ok {
+		return "", false
+	}
+	var froms, ons []string
+	for {
+		i = skipSpace(s, i)
+		_, next, ok = keywordAt(s, i, "join")
+		if !ok {
+			break
+		}
+		i = skipSpace(s, next)
+		joined, n, ok := readIdentAt(s, i)
+		if !ok {
+			return "", false
+		}
+		i = skipSpace(s, n)
+		item := joined
+		if ja, jn, ok := readIdentAt(s, i); ok && !strings.EqualFold(ja, "on") && !strings.EqualFold(ja, "set") && !strings.EqualFold(ja, "join") {
+			item += " " + ja
+			i = skipSpace(s, jn)
+		}
+		_, next, ok = keywordAt(s, i, "on")
+		if !ok {
+			return "", false
+		}
+		i = skipSpace(s, next)
+		on, n, ok := readUntilKeyword(s, i, "join", "set")
+		if !ok {
+			return "", false
+		}
+		froms = append(froms, item)
+		ons = append(ons, strings.TrimSpace(on))
+		i = n
+	}
+	_, next, ok = keywordAt(s, i, "set")
+	if !ok || len(froms) == 0 {
+		return "", false
+	}
+	i = skipSpace(s, next)
+	set, n, whereOK := readUntilKeyword(s, i, "where")
+	var where string
+	if whereOK {
+		_, next, ok = keywordAt(s, n, "where")
+		if !ok {
+			return "", false
+		}
+		where = strings.TrimSpace(s[next:])
+	} else {
+		set = s[i:]
+	}
+	rewritten, ok := qualifySet(set, alias)
+	if !ok {
+		return "", false
+	}
+	var conds []string
+	for _, on := range ons {
+		conds = append(conds, "("+on+")")
+	}
+	if where != "" {
+		conds = append(conds, "("+where+")")
+	}
+	return "UPDATE " + table + " " + alias + " SET " + rewritten + " FROM " + strings.Join(froms, ", ") +
+		" WHERE " + strings.Join(conds, " AND "), true
+}
+
+func qualifySet(set, alias string) (string, bool) {
+	prefix := strings.ToLower(alias) + "."
+	var out []string
+	for _, part := range splitArgs(set) {
+		left, right, ok := strings.Cut(part, "=")
+		if !ok {
+			return "", false
+		}
+		left = strings.TrimSpace(left)
+		low := strings.ToLower(left)
+		if strings.Contains(left, ".") {
+			if !strings.HasPrefix(low, prefix) {
+				return "", false
+			}
+			left = left[len(prefix):]
+		}
+		if left == "" {
+			return "", false
+		}
+		out = append(out, left+" = "+strings.TrimSpace(right))
+	}
+	if len(out) == 0 {
+		return "", false
+	}
+	return strings.Join(out, ", "), true
+}
+
+func readIdentAt(s string, i int) (string, int, bool) {
+	if i >= len(s) || !isIdentStart(s[i]) {
+		return "", i, false
+	}
+	j := i + 1
+	for j < len(s) && isIdentCont(s[j]) {
+		j++
+	}
+	return s[i:j], j, true
+}
+
+// readUntilKeyword copies s[i:] until one of words at parenthesis depth 0.
+// The returned index is the start of that word. ok is false at the end.
+func readUntilKeyword(s string, i int, words ...string) (string, int, bool) {
+	start := i
+	depth := 0
+	for i < len(s) {
+		if end, ok := skipLiteral(s, i); ok {
+			i = end
+			continue
+		}
+		switch s[i] {
+		case '(':
+			depth++
+			i++
+			continue
+		case ')':
+			if depth > 0 {
+				depth--
+			}
+			i++
+			continue
+		}
+		if depth == 0 {
+			for _, word := range words {
+				if _, _, ok := keywordAt(s, i, word); ok {
+					return s[start:i], i, true
+				}
+			}
+		}
+		i++
+	}
+	return s[start:], len(s), false
+}
+
+func skipLiteral(s string, i int) (int, bool) {
+	var b strings.Builder
+	return copyLiteral(&b, s, i)
+}
+
+func dropLastSpace(b *strings.Builder) {
+	cur := b.String()
+	if len(cur) == 0 {
+		return
+	}
+	if c := cur[len(cur)-1]; c == ' ' || c == '\t' {
+		b.Reset()
+		b.WriteString(cur[:len(cur)-1])
+	}
+}

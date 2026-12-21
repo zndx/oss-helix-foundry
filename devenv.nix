@@ -57,8 +57,8 @@ in
     HELIX_LOCAL__S3__SECRET_ACCESS_KEY = "rustfsadmin";
     HELIX_FOUNDRY__SYNC__DATA_BUCKET = "helix-foundry";
     HELIX_LOCAL__HELIX_URL = "http://127.0.0.1:6969";
-    # App database on this devenv's Postgres. The process refuses to open it:
-    # the app store is still mysqlDB. impala_fdw is registered here.
+    # App database on this devenv's Postgres. impala_fdw is registered here.
+    # The API rewrites the store's MySQL statements (store/pgdialect).
     FOUNDRY_PGPORT = "5477";
     DATABASE_URL = "postgres://127.0.0.1:5477/helix_foundry?sslmode=disable";
     HELIX_DB_DSN = "postgres://127.0.0.1:5477/helix_foundry?sslmode=disable";
@@ -72,12 +72,26 @@ in
     FOUNDRY_ENGINE_BIND = "0.0.0.0";
     FOUNDRY_SITE_URL = "http://127.0.0.1:3000";
     FOUNDRY_ORIGIN = "http://127.0.0.1:3000";
+    # vLLM holds :8081 and Nautilus holds :50061, so the lab API does not use
+    # the image's listeners. The site and the lattice probe use this REST port.
+    HELIX_LOCAL__LISTEN__REST = "127.0.0.1:8082";
+    HELIX_LOCAL__LISTEN__GRPC = "127.0.0.1:50062";
+    HELIX_LOCAL__MCP_PORT = "8082";
+    FOUNDRY_API_URL = "http://127.0.0.1:8082";
+    HELIX_LOCAL__SITE_ORIGIN = "http://127.0.0.1:3000";
+    # The local install's site token, shared by the API and the UI. It is not
+    # a hosted secret. The connector key is 32 zero bytes, the same fixture
+    # the config tests use, and it only seals credentials on this machine.
+    HELIX_LOCAL__SITE_TOKEN = "foundry-lab-site-token-0123456789abcd";
+    FOUNDRY_LOCAL_TOKEN = "foundry-lab-site-token-0123456789abcd";
+    HELIX_FOUNDRY__CONNECTORS__CURRENT_KEY = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
+    HELIX_FOUNDRY__AI__DEFAULT__PROVIDER = "none";
     PKG_CONFIG_PATH = "${pkgs.openssl.dev}/lib/pkgconfig";
   };
 
   enterShell = ''
     echo "foundry lab: Postgres :5477 (dbmate, no MySQL); HelixDB :6969; RustFS bucket helix-foundry"
-    echo "foundry lab: the Go store still speaks MySQL, so it refuses HELIX_DB_DSN until that port lands"
+    echo "foundry lab: API http://127.0.0.1:8082 (Postgres); UI http://127.0.0.1:3000"
   '';
 
   # HelixDB is a devenv process. The build is a task so the process itself
@@ -147,8 +161,45 @@ in
     after = [ "devenv:processes:postgres" "foundry:namespace" ];
   };
 
-  # Local UI against the mock WFE (signed in as Ada). The Go API still
-  # refuses Postgres, so this is the UI the lab can actually open.
+  # Go 1.26.3 is the module's toolchain (/tmp/go when the nixpkgs go is older).
+  tasks."foundry:api-build" = {
+    exec = ''
+      set -euo pipefail
+      if [[ -x /tmp/go/bin/go ]]; then
+        export PATH="/tmp/go/bin:$PATH"
+      fi
+      if ! command -v go >/dev/null; then
+        echo "go 1.26.3 is required to build the API" >&2
+        exit 1
+      fi
+      cd "$DEVENV_ROOT/backend"
+      mkdir -p "$DEVENV_STATE/bin"
+      go build -o "$DEVENV_STATE/bin/foundry" ./cmd/foundry
+    '';
+    before = [ "devenv:processes:foundry-api" ];
+    after = [ "devenv:processes:postgres" "foundry:dbmate" ];
+  };
+
+  processes.foundry-api = {
+    exec = ''
+      set -euo pipefail
+      bin="''${DEVENV_STATE}/bin/foundry"
+      if [[ ! -x "$bin" ]]; then
+        echo "foundry binary missing. devenv runs foundry:api-build before this process." >&2
+        exit 1
+      fi
+      exec "$bin" --config "$DEVENV_ROOT/backend/cmd/foundry/foundry.yaml"
+    '';
+    ready = {
+      exec = "curl -sf -o /dev/null http://127.0.0.1:8083/readyz";
+      initial_delay = 2;
+      period = 2;
+      probe_timeout = 2;
+      failure_threshold = 60;
+    };
+  };
+
+  # Local UI against the lab API (Postgres), not the mock.
   processes.foundry-ui = {
     exec = ''
       set -euo pipefail
@@ -156,7 +207,7 @@ in
       if [[ ! -d node_modules/next ]]; then
         pnpm install --frozen-lockfile
       fi
-      exec pnpm dev:mock:local
+      exec "$DEVENV_ROOT/scripts/dev-lab.sh"
     '';
     ready = {
       exec = "curl -sf -o /dev/null http://127.0.0.1:3000/";

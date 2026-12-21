@@ -45,6 +45,7 @@ import (
 	foundryreadservice "github.com/helixdb/helix-foundry/backend/services/foundry-read"
 	"github.com/helixdb/helix-foundry/backend/slackbot"
 	"github.com/helixdb/helix-foundry/backend/store"
+	"github.com/helixdb/helix-foundry/backend/store/pgdialect"
 	"github.com/helixdb/helix-foundry/backend/syncer"
 	foundryagentworker "github.com/helixdb/helix-foundry/backend/workers/foundry-agent-worker"
 	foundryaskworker "github.com/helixdb/helix-foundry/backend/workers/foundry-ask-worker"
@@ -236,10 +237,12 @@ func newDetector(fcfg *foundryconfig.Config, logger *slog.Logger, getenv func(st
 	}, nil
 }
 
-// openDB opens the MySQL database at dsn as Foundry's store expects it.
+// openDB opens the database at dsn. A Postgres URL is the lab store: pgdialect
+// rewrites the MySQL statements. Anything else is the hosted MySQL driver,
+// with the session flags the store's RowsAffected checks depend on.
 func openDB(ctx context.Context, dsn string) (*sql.DB, error) {
-	if err := refusePostgresDSN(dsn); err != nil {
-		return nil, err
+	if pgdialect.IsPostgresDSN(dsn) {
+		return pgdialect.Open(ctx, dsn)
 	}
 	mc, err := gomysql.ParseDSN(dsn)
 	if err != nil {

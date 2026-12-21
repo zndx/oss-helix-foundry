@@ -17,6 +17,8 @@ import (
 	"strings"
 
 	gomysql "github.com/go-sql-driver/mysql"
+
+	"github.com/helixdb/helix-foundry/backend/store/pgdialect"
 )
 
 // An install's secrets live in one directory, a file each, which `foundry
@@ -214,11 +216,9 @@ func (c *Config) fillSecrets() error {
 		}
 		*field.to = v
 	}
-	if strings.TrimSpace(c.DB.DSN) == "" {
+	if strings.TrimSpace(c.DB.DSN) == "" || pgdialect.IsPostgresDSN(c.DB.DSN) {
+		// A Postgres URL has no MySQL password file. The lab role is local.
 		return nil
-	}
-	if err := refusePostgresDSN(c.DB.DSN); err != nil {
-		return err
 	}
 	dsn, err := gomysql.ParseDSN(c.DB.DSN)
 	if err != nil {

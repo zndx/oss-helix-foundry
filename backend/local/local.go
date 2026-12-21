@@ -31,11 +31,20 @@ import (
 	foundrymigrations "github.com/helixdb/helix-foundry/backend/store/migrations"
 )
 
+// labBaseline is the dbmate version of the squashed lab schema. Goose must
+// not replay the MySQL files onto that database.
+const labBaseline = "20261221000001"
+
 // Migrate applies the directory's migrations, then Foundry's (which keep
 // goose's default version table, goose_db_version, as a hosted deployment's
 // do). Each set records its own versions, so a re-run applies only what is
-// new.
+// new. A lab database that dbmate already built (schema_migrations holds
+// labBaseline) is left alone: those statements are MySQL, and the schema is
+// already there.
 func Migrate(ctx context.Context, db *sql.DB) error {
+	if labBaselineApplied(ctx, db) {
+		return nil
+	}
 	dir, err := directorymigrations.Provider(db)
 	if err != nil {
 		return err
@@ -51,6 +60,12 @@ func Migrate(ctx context.Context, db *sql.DB) error {
 		return fmt.Errorf("foundry migrations: %w", err)
 	}
 	return nil
+}
+
+func labBaselineApplied(ctx context.Context, db *sql.DB) bool {
+	var version string
+	err := db.QueryRowContext(ctx, `SELECT version FROM schema_migrations WHERE version = '`+labBaseline+`'`).Scan(&version)
+	return err == nil && version == labBaseline
 }
 
 // Workspaces is the directory's workspaces table as Foundry's store reads

@@ -1,0 +1,177 @@
+package pgdialect
+
+import (
+	"errors"
+	"strings"
+	"testing"
+
+	"github.com/go-sql-driver/mysql"
+	"github.com/jackc/pgx/v5/pgconn"
+)
+
+func TestRewrite(t *testing.T) {
+	cases := []struct{ in, out string }{
+		{
+			`SELECT id FROM workspaces WHERE id = ? AND deleted_at IS NULL FOR UPDATE`,
+			`SELECT id FROM workspaces WHERE id = $1 AND deleted_at IS NULL FOR UPDATE`,
+		},
+		{
+			"INSERT INTO users (id, email, display_name) VALUES (?, ?, ?)\nON DUPLICATE KEY UPDATE id = id",
+			"INSERT INTO users (id, email, display_name) VALUES ($1, $2, $3)\nON CONFLICT DO NOTHING",
+		},
+		{
+			`INSERT IGNORE INTO foundry_team_members (team_id, workspace_id, user_id) VALUES (?, ?, ?)`,
+			`INSERT INTO foundry_team_members (team_id, workspace_id, user_id) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING`,
+		},
+		{
+			`UPDATE t SET at=NOW(6), n=n+VALUES(n) WHERE id=?`,
+			`UPDATE t SET at=clock_timestamp(), n=n+VALUES(n) WHERE id=$1`,
+		},
+		{
+			`INSERT INTO spend (id, usd) VALUES (?, ?) ON DUPLICATE KEY UPDATE usd=usd+VALUES(usd)`,
+			`INSERT INTO spend (id, usd) VALUES ($1, $2) ON CONFLICT DO UPDATE SET usd=usd+EXCLUDED.usd`,
+		},
+		{
+			`SELECT JSON_EXTRACT(g.input, '$.revise') IS NOT NULL`,
+			`SELECT (g.input)#>'{revise}' IS NOT NULL`,
+		},
+		{
+			`JSON_UNQUOTE(JSON_EXTRACT(event, '$.type'))=?`,
+			`(event)#>>'{type}'=$1`,
+		},
+		{
+			`UNHEX(SHA2(CAST(JSON_ARRAY(?, ?) AS CHAR), 256))`,
+			`decode(md5(coalesce(($1)::text, '') || E'\x1f' || coalesce(($2)::text, '')), 'hex')`,
+		},
+		{
+			`due_at <= NOW(6) ORDER BY due_at LIMIT ? FOR UPDATE SKIP LOCKED`,
+			`due_at <= clock_timestamp() ORDER BY due_at LIMIT $1 FOR UPDATE SKIP LOCKED`,
+		},
+		{
+			`NOW(6) + INTERVAL ? MICROSECOND`,
+			`clock_timestamp() + ($1 * INTERVAL '1 microsecond')`,
+		},
+		{
+			`UTC_TIMESTAMP(6) - INTERVAL 1 HOUR`,
+			`clock_timestamp() - INTERVAL '1 hour'`,
+		},
+		{
+			`change_cursor=IF(?, NULL, change_cursor)`,
+			`change_cursor=CASE WHEN $1 THEN NULL ELSE change_cursor END`,
+		},
+		{
+			`COALESCE(CAST(JSON_EXTRACT(counts, '$.applied') AS SIGNED), 0)`,
+			`COALESCE(((counts)#>>'{applied}')::bigint, 0)`,
+		},
+		{
+			`CAST(? AS JSON)`,
+			`CAST($1 AS jsonb)`,
+		},
+		{
+			`IFNULL(a, b)`,
+			`COALESCE(a, b)`,
+		},
+		{
+			"SELECT s.id FROM connectors c\nJOIN connector_syncs s FORCE INDEX (connector_syncs_history_idx) ON s.connector_id = c.id AND s.created_at < ?",
+			"SELECT s.id FROM connectors c\nJOIN connector_syncs s ON s.connector_id = c.id AND s.created_at < $1",
+		},
+		{
+			`SELECT ?, ?, ? FROM DUAL WHERE NOT EXISTS (SELECT 1 FROM connectors WHERE id=?)`,
+			`SELECT $1, $2, $3 WHERE NOT EXISTS (SELECT 1 FROM connectors WHERE id=$4)`,
+		},
+		{
+			"SELECT '?' AS q, ? AS n",
+			"SELECT '?' AS q, $1 AS n",
+		},
+		{
+			"SELECT `id` FROM t WHERE `id`=?",
+			`SELECT "id" FROM t WHERE "id"=$1`,
+		},
+		{
+			`DATE(NOW(6))`,
+			`(clock_timestamp())::date`,
+		},
+		{
+			`SELECT claimed_by <=> ? AND due_at > NOW(6)`,
+			`SELECT (claimed_by) IS NOT DISTINCT FROM ($1) AND due_at > clock_timestamp()`,
+		},
+		{
+			`NOT (applied_status <=> 'written')`,
+			`NOT ((applied_status) IS NOT DISTINCT FROM ('written'))`,
+		},
+		{
+			`JSON_REMOVE(input, '$.revise.edits')`,
+			`(input #- '{revise,edits}')`,
+		},
+		{
+			`JSON_REMOVE(finding, '$.signal.backing.examples', '$.signal.errors.examples')`,
+			`((finding #- '{signal,backing,examples}') #- '{signal,errors,examples}')`,
+		},
+		{
+			`DELETE FROM foundry_slack_intake WHERE created_at < NOW(6) - INTERVAL ? MICROSECOND ORDER BY created_at LIMIT ?`,
+			`DELETE FROM foundry_slack_intake WHERE ctid IN (SELECT ctid FROM foundry_slack_intake WHERE created_at < clock_timestamp() - ($1 * INTERVAL '1 microsecond') ORDER BY created_at LIMIT $2)`,
+		},
+		{
+			`DELETE FROM foundry_review_reads WHERE next_at < NOW(6) - INTERVAL 1 DAY LIMIT 1000`,
+			`DELETE FROM foundry_review_reads WHERE ctid IN (SELECT ctid FROM foundry_review_reads WHERE next_at < clock_timestamp() - INTERVAL '1 day' LIMIT 1000)`,
+		},
+		{
+			`DELETE FROM foundry_gateway_writes WHERE created_at < ? LIMIT ?`,
+			`DELETE FROM foundry_gateway_writes WHERE ctid IN (SELECT ctid FROM foundry_gateway_writes WHERE created_at < $1 LIMIT $2)`,
+		},
+		{
+			`UPDATE connectors c JOIN foundry_gateway_sources g ON g.connector_id = c.id SET c.next_sync_at = ? WHERE c.kind = ?`,
+			`UPDATE connectors c SET next_sync_at = $1 FROM foundry_gateway_sources g WHERE (g.connector_id = c.id) AND (c.kind = $2)`,
+		},
+		{
+			`UPDATE foundry_load_jobs j JOIN foundry_loads l ON l.id = j.load_id SET j.phase=?, l.ingest_violations=? WHERE j.id=?`,
+			`UPDATE foundry_load_jobs j JOIN foundry_loads l ON l.id = j.load_id SET j.phase=$1, l.ingest_violations=$2 WHERE j.id=$3`,
+		},
+	}
+	for _, tc := range cases {
+		got := Rewrite(tc.in)
+		if got != tc.out {
+			t.Errorf("\nin:  %s\ngot: %s\nwant:%s", tc.in, got, tc.out)
+		}
+	}
+}
+
+func TestInsertSpecAndTarget(t *testing.T) {
+	q := Rewrite(`INSERT INTO spend (workspace_id, usd) VALUES (?, ?) ON DUPLICATE KEY UPDATE usd=usd+VALUES(usd)`)
+	table, cols, ok := InsertSpec(q)
+	if !ok || table != "spend" || strings.Join(cols, ",") != "workspace_id,usd" {
+		t.Fatalf("spec %q %v %v", table, cols, ok)
+	}
+	got := WithConflictTarget(q, []string{"workspace_id"})
+	if !strings.Contains(got, "ON CONFLICT (workspace_id) DO UPDATE SET usd=usd+EXCLUDED.usd") {
+		t.Fatal(got)
+	}
+}
+
+func TestTranslateMySQLNumbers(t *testing.T) {
+	dup := translate(&pgconn.PgError{Code: "23505", Message: `duplicate key value violates unique constraint "uq_users_email"`})
+	var me *mysql.MySQLError
+	if !errors.As(dup, &me) || me.Number != 1062 || !strings.Contains(me.Message, "uq_users_email") {
+		t.Fatalf("duplicate: %v", dup)
+	}
+	dead := translate(&pgconn.PgError{Code: "40P01", Message: "deadlock detected"})
+	me = nil
+	if !errors.As(dead, &me) || me.Number != 1213 {
+		t.Fatalf("deadlock: %v", dead)
+	}
+	if translate(nil) != nil {
+		t.Fatal("nil")
+	}
+}
+
+func TestIsPostgresDSN(t *testing.T) {
+	if !IsPostgresDSN("postgres://127.0.0.1:5477/helix_foundry?sslmode=disable") {
+		t.Fatal("postgres")
+	}
+	if !IsPostgresDSN("  PostgreSQL://localhost/helix_foundry") {
+		t.Fatal("postgresql")
+	}
+	if IsPostgresDSN("helix@tcp(mysql:3306)/helix?parseTime=true") || IsPostgresDSN("  ") {
+		t.Fatal("mysql or empty was accepted")
+	}
+}

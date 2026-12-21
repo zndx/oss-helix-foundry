@@ -223,9 +223,6 @@ func load(path string) (*Config, error) {
 // validate refuses a configuration the install cannot run as: it starts
 // with everything it serves, or not at all.
 func (c *Config) validate() error {
-	if err := refusePostgresDSN(c.DB.DSN); err != nil {
-		return err
-	}
 	if strings.TrimSpace(c.DB.DSN) == "" {
 		return errors.New("db.dsn is required")
 	}
