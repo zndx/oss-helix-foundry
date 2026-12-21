@@ -18,3 +18,5 @@ agent-host/dist
 # Lattice peer: Python, generated stubs, vendored protocol
 engine
 components
+.devenv
+devenv.lock

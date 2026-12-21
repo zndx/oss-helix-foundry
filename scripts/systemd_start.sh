@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Idempotent start for foundry.service. Brings the local Foundry stack up,
-# then the lattice engine, and waits until the site answers and
-# Engine/Status reports project=foundry.
+# Idempotent start for foundry.service. Ensures the helix-foundry namespace on
+# Signals RustFS and Signals Postgres, then starts the lattice engine.
+# It does not run Docker Compose and it does not start the API: the app store
+# is still the MySQL goose sequence.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -15,10 +16,6 @@ PID_FILE="${FOUNDRY_ENGINE_PID_FILE:-/tmp/foundry-lattice-engine.pid}"
 LOG_FILE="${FOUNDRY_ENGINE_LOG:-/tmp/foundry-lattice-engine.log}"
 
 info() { echo "foundry.service: $*"; }
-
-site_ok() {
-  curl -sf --max-time 3 -o /dev/null http://127.0.0.1:3000/
-}
 
 status_ok() {
   local out
@@ -43,29 +40,27 @@ start_engine() {
     return 0
   fi
   info "starting lattice engine on :${FOUNDRY_ENGINE_PORT}"
-  # Login shell so uv and the advertise host resolve as they do for the operator.
   /bin/bash -lc "cd \"$ROOT\" && export FOUNDRY_ENGINE_BIND=\"$FOUNDRY_ENGINE_BIND\" FOUNDRY_ENGINE_PORT=\"$FOUNDRY_ENGINE_PORT\" FOUNDRY_ENGINE_FORWARD=\"$FOUNDRY_ENGINE_FORWARD\" SIGNALS_ENGINE_TARGET=\"$SIGNALS_ENGINE_TARGET\" && nohup uv run --project engine python -m foundry_engine >> \"$LOG_FILE\" 2>&1 & echo \$! > \"$PID_FILE\""
 }
 
-if site_ok && status_ok; then
-  info "already READY (site + Engine/Status) — skip up"
+if status_ok; then
+  info "already READY (Engine/Status) — ensuring namespace"
+  "$ROOT/scripts/ensure-lab-namespace.sh"
   exit 0
 fi
 
-info "starting Foundry (docker compose up -d --wait)"
-if ! /bin/bash -lc "cd \"$ROOT\" && docker compose up -d --wait"; then
-  info "compose reported failure — will still poll"
-fi
+info "ensuring helix-foundry namespace (Signals RustFS and Postgres; no image pulls)"
+"$ROOT/scripts/ensure-lab-namespace.sh"
 
 start_engine
 
-for i in $(seq 1 200); do
-  if site_ok && status_ok; then
-    info "site + Engine/Status ready (iter=$i)"
+for i in $(seq 1 60); do
+  if status_ok; then
+    info "Engine/Status ready (iter=$i). The API stays down until the app store can open Postgres."
     exit 0
   fi
-  sleep 5
+  sleep 2
 done
 
-info "timed out waiting for :3000 and :${FOUNDRY_ENGINE_PORT} Status" >&2
+info "timed out waiting for :${FOUNDRY_ENGINE_PORT} Status" >&2
 exit 1

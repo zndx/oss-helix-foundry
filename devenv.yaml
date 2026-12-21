@@ -1,0 +1,13 @@
+# Lab bring-up on this machine. Signals already runs Postgres (:5455) and
+# RustFS (:9010). This file does not start either, and it does not pull images.
+# yaml-language-server: $schema=https://devenv.sh/devenv.schema.json
+inputs:
+  nixpkgs:
+    url: github:cachix/devenv-nixpkgs/rolling
+  rust-overlay:
+    url: github:oxalica/rust-overlay
+  # CLI tag that ships the HelixDB v0.0.22 server (crates/server, bin server).
+  # flake: false: the repo has no flake. The overlay builds that crate.
+  helixdb:
+    url: github:HelixDB/helix-db/v3.10.0
+    flake: false

@@ -217,6 +217,9 @@ func (c *Config) fillSecrets() error {
 	if strings.TrimSpace(c.DB.DSN) == "" {
 		return nil
 	}
+	if err := refusePostgresDSN(c.DB.DSN); err != nil {
+		return err
+	}
 	dsn, err := gomysql.ParseDSN(c.DB.DSN)
 	if err != nil {
 		return fmt.Errorf("parse db.dsn: %w", err)

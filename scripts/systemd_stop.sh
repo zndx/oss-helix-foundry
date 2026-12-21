@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Stop helper for foundry.service. Stops the lattice engine, then the compose stack.
+# Stop helper for foundry.service. Stops the lattice engine. It does not
+# stop Signals Postgres, Signals RustFS, or HelixDB.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -20,6 +21,3 @@ if [[ -f "$PID_FILE" ]]; then
   fi
   rm -f "$PID_FILE"
 fi
-
-echo "foundry.service: stopping Foundry (docker compose stop)"
-/bin/bash -lc "cd \"$ROOT\" && docker compose stop" || true

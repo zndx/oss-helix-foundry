@@ -238,6 +238,9 @@ func newDetector(fcfg *foundryconfig.Config, logger *slog.Logger, getenv func(st
 
 // openDB opens the MySQL database at dsn as Foundry's store expects it.
 func openDB(ctx context.Context, dsn string) (*sql.DB, error) {
+	if err := refusePostgresDSN(dsn); err != nil {
+		return nil, err
+	}
 	mc, err := gomysql.ParseDSN(dsn)
 	if err != nil {
 		return nil, fmt.Errorf("parse db.dsn: %w", err)
