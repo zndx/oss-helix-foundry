@@ -182,8 +182,8 @@ export function applyConfig() {
   const at = new Date().toISOString();
   db.workspaces.set("ws_my", {
     id: "ws_my",
-    slug: "my-workspace",
-    displayName: "My workspace",
+    slug: "vista",
+    displayName: "Buena Vista",
     region: config.allowedRegions[0],
     status: "RESOURCE_STATUS_ACTIVE",
     timestamps: { createdAt: at, updatedAt: at },

@@ -2,7 +2,7 @@
 
 Helix Foundry joins the signals lattice as its own peer. The process is
 hand-rolled, the way Metabase's `mbengine` and the Ægir and Gaius engines are:
-it registers three gRPC services on one port, and it does not import the
+it registers four gRPC services on one port, and it does not import the
 published `signals-engine` package.
 
 | Claim | Value |
@@ -11,9 +11,10 @@ published `signals-engine` package.
 | capability | `ontology` (the product; healthy when the site or the API answers) |
 | gRPC | `:51051` |
 | native service | `foundry.engine.FoundryEngine` |
+| product service | `zndx.foundry.v1.Foundry` (workspaces, Helix read and write, ask) |
 | federation service | `zndx.engine.v1.Engine` |
 | inference | `inference.GRPCInferenceService` (live, no resident model) |
-| protocol | `components/signals-protocol`, pinned to `c6213f6` (the Gaius checkout) |
+| protocol | `components/signals-protocol`, pinned to `f54cbec` (`zndx.foundry.v1`) |
 
 `:51051` is the next lattice port after `signals-hardware` `:50951`. Foundry
 hosts no inference model, so `Status.endpoints` never names `thinking` or
@@ -64,6 +65,7 @@ grpcurl -plaintext 127.0.0.1:51051 zndx.engine.v1.Engine/Status
 grpcurl -plaintext -d '{"kind":"SERVER_QUERY_KIND_SURFACES"}' \
   127.0.0.1:51051 zndx.engine.v1.Engine/ServerQuery
 grpcurl -plaintext 127.0.0.1:51051 foundry.engine.FoundryEngine/ListComponents
+grpcurl -plaintext 127.0.0.1:51051 zndx.foundry.v1.Foundry/GetWorkspace
 ```
 
 | Variable | Meaning |

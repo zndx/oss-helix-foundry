@@ -52,7 +52,7 @@ test("opens in the workspace the install starts with", async ({
     page.getByRole("heading", { level: 1, name: "Get started" }),
   ).toBeVisible();
   await expect(
-    page.getByRole("button", { name: "Workspace: My workspace" }),
+    page.getByRole("button", { name: "Workspace: Buena Vista" }),
   ).toBeVisible();
   await expect(
     page.getByRole("heading", { name: "Create your first workspace" }),

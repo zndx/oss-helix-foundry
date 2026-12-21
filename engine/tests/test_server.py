@@ -148,6 +148,7 @@ def test_oip_is_live_and_infers_nothing():
     meta = servicer.ServerMetadata(opb.ServerMetadataRequest(), Ctx())
     assert "zndx.engine.v1.Engine" in meta.extensions
     assert "foundry.engine.FoundryEngine" in meta.extensions
+    assert "zndx.foundry.v1.Foundry" in meta.extensions
     with pytest.raises(Abort) as caught:
         servicer.ModelInfer(opb.ModelInferRequest(model_name="instruct"), Ctx())
     assert caught.value.code == grpc.StatusCode.FAILED_PRECONDITION
@@ -169,6 +170,7 @@ def test_reflection_lists_the_three_faces():
         names = {item.name for reply in replies for item in reply.list_services_response.service}
         assert "zndx.engine.v1.Engine" in names
         assert "foundry.engine.FoundryEngine" in names
+        assert "zndx.foundry.v1.Foundry" in names
         assert "inference.GRPCInferenceService" in names
         status = zpb_grpc.EngineStub(channel).Status(zpb.StatusRequest(), timeout=3)
         assert status.project == PROJECT

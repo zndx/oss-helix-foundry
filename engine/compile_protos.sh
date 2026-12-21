@@ -19,6 +19,7 @@ uv run --project engine --group dev python -m grpc_tools.protoc \
   -I components/signals-protocol/proto \
   --python_out="$GEN" --pyi_out="$GEN" --grpc_python_out="$GEN" \
   components/signals-protocol/proto/zndx/engine/v1/engine.proto \
+  components/signals-protocol/proto/zndx/foundry/v1/foundry.proto \
   components/signals-protocol/proto/inference/open_inference_grpc.proto
 
 find "$GEN" -type d -not -name __pycache__ -exec touch {}/__init__.py \;

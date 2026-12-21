@@ -51,7 +51,7 @@ test("counts a run that never called the ontology apart, and assesses one that r
       id: string;
       display_name: string;
     }[]
-  ).find((w) => w.display_name === "My workspace")!;
+  ).find((w) => w.display_name === "Buena Vista")!;
   const ontologies = (
     await tool("helix_foundry_list_ontologies", { workspace_id: workspace.id })
   ).ontologies as { id: string; current_load?: { id: string } }[];

@@ -60,7 +60,7 @@ test("local agents discover, create and read through MCP and reach HTTP Ask", as
       id: string;
       display_name: string;
     }[]
-  ).find((w) => w.display_name === "My workspace")!;
+  ).find((w) => w.display_name === "Buena Vista")!;
   expect(workspace.id).toBeTruthy();
   const kinds = await tool("helix_foundry_list_connector_kinds", {
     workspace_id: workspace.id,

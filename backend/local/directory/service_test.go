@@ -52,7 +52,7 @@ func TestSeedOwnerIsIdempotent(t *testing.T) {
 	}
 }
 
-// A new install's first start makes "My workspace", as the owner would; no
+// A new install's first start makes "Buena Vista", as the owner would; no
 // later start makes another, nor one again once the install has had any.
 func TestSeedWorkspace(t *testing.T) {
 	st := needDB(t)
@@ -62,7 +62,7 @@ func TestSeedWorkspace(t *testing.T) {
 	if err != nil || seeded == nil {
 		t.Fatalf("first start: %v, %v", seeded, err)
 	}
-	if seeded.GetSlug() != directory.FirstWorkspaceSlug || seeded.GetDisplayName() != "My workspace" || seeded.GetRegion() != directory.Region ||
+	if seeded.GetSlug() != directory.FirstWorkspaceSlug || seeded.GetDisplayName() != "Buena Vista" || seeded.GetRegion() != directory.Region ||
 		seeded.GetStatus() != directoryv1.ResourceStatus_RESOURCE_STATUS_ACTIVE {
 		t.Fatalf("seeded = %v", seeded)
 	}

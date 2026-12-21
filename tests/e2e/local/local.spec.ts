@@ -45,7 +45,7 @@ const configure = (config: {
   aiDetect?: "anthropic" | "ollama" | "none";
   // false: the bundled Ollama isn't running.
   ollamaBundled?: boolean;
-  // Ada's one workspace is a new install's, "My workspace", with nothing in
+  // Ada's one workspace is a new install's, "Buena Vista", with nothing in
   // it (mock/state.ts).
   freshInstall?: boolean;
   aiProbeMs?: number;
@@ -169,7 +169,7 @@ test("opens a new install in its workspace's onboarding, never the workspace pic
     page.getByRole("heading", { level: 1, name: "Get started" }),
   ).toBeVisible();
   await expect(
-    page.getByRole("button", { name: "Workspace: My workspace" }),
+    page.getByRole("button", { name: "Workspace: Buena Vista" }),
   ).toBeVisible();
   await expect(
     page.getByRole("heading", { name: "Create your first workspace" }),
@@ -181,13 +181,13 @@ test("opens a new install in its workspace's onboarding, never the workspace pic
   const prompt = await page.evaluate(() => navigator.clipboard.readText());
   expect(prompt).toContain("http://localhost:8081/mcp");
   expect(prompt).toContain("FOUNDRY_LOCAL_TOKEN");
-  expect(prompt).toContain("My workspace");
+  expect(prompt).toContain("Buena Vista");
   expect(prompt).not.toContain("mcp.helix-db.com");
   expect(prompt).not.toContain("helix_signup");
 
   // Another workspace is still made from the switcher, and opens on its own
   // onboarding.
-  await page.getByRole("button", { name: "Workspace: My workspace" }).click();
+  await page.getByRole("button", { name: "Workspace: Buena Vista" }).click();
   await page.getByRole("menuitem", { name: "Create workspace" }).click();
   const create = page.getByRole("dialog", { name: "Create a workspace" });
   await create.getByLabel("Workspace name").fill("Globex");

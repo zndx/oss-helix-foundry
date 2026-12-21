@@ -34,6 +34,9 @@ from foundry_engine.generated.inference import open_inference_grpc_pb2 as opb
 from foundry_engine.generated.inference import open_inference_grpc_pb2_grpc as opb_grpc
 from foundry_engine.generated.zndx.engine.v1 import engine_pb2 as zpb
 from foundry_engine.generated.zndx.engine.v1 import engine_pb2_grpc as zpb_grpc
+from foundry_engine.generated.zndx.foundry.v1 import foundry_pb2 as fpb
+from foundry_engine.generated.zndx.foundry.v1 import foundry_pb2_grpc as fpb_grpc
+from foundry_engine.product import product_from_env
 from foundry_engine.s2s import (
     announce_all,
     announce_ttl_s,
@@ -153,7 +156,7 @@ class ZndxEngineServicer(zpb_grpc.EngineServicer):
     def Decide(self, request, context):
         context.abort(
             grpc.StatusCode.UNIMPLEMENTED,
-            "Decide is served by the engine that hosts d3-flash",
+            "Decide is served by the peer whose Status lists decisions; this engine does not host it",
         )
 
     def Status(self, request, context):
@@ -212,6 +215,7 @@ def enable_reflection(server: grpc.Server) -> None:
     names = (
         pb.DESCRIPTOR.services_by_name["FoundryEngine"].full_name,
         zpb.DESCRIPTOR.services_by_name["Engine"].full_name,
+        fpb.DESCRIPTOR.services_by_name["Foundry"].full_name,
         opb.DESCRIPTOR.services_by_name["GRPCInferenceService"].full_name,
         reflection.SERVICE_NAME,
     )
@@ -233,6 +237,7 @@ def build_server(world: World | None = None, forward: Forward | None = None) -> 
     server = grpc.server(futures.ThreadPoolExecutor(max_workers=8))
     pb_grpc.add_FoundryEngineServicer_to_server(FoundryEngineServicer(world), server)
     zpb_grpc.add_EngineServicer_to_server(ZndxEngineServicer(world, forward=forward), server)
+    fpb_grpc.add_FoundryServicer_to_server(product_from_env(), server)
     # Late import: oip reads refusal from this module.
     from foundry_engine.oip import OipInferenceServicer
 

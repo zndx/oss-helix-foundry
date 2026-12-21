@@ -16,7 +16,11 @@ from foundry_engine.generated.inference import open_inference_grpc_pb2 as opb
 from foundry_engine.generated.inference import open_inference_grpc_pb2_grpc as opb_grpc
 from foundry_engine.server import refusal
 
-EXTENSIONS = ("zndx.engine.v1.Engine", "foundry.engine.FoundryEngine")
+EXTENSIONS = (
+    "zndx.engine.v1.Engine",
+    "foundry.engine.FoundryEngine",
+    "zndx.foundry.v1.Foundry",
+)
 
 
 class OipInferenceServicer(opb_grpc.GRPCInferenceServiceServicer):

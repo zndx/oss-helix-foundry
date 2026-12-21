@@ -175,11 +175,11 @@ func (s *Service) CreateWorkspace(ctx context.Context, req *directoryv1.CreateWo
 
 // The workspace an install starts with.
 const (
-	FirstWorkspaceSlug = "my-workspace"
-	FirstWorkspaceName = "My workspace"
+	FirstWorkspaceSlug = "vista"
+	FirstWorkspaceName = "Buena Vista"
 )
 
-// SeedWorkspace makes the owner's first workspace, "My workspace", as
+// SeedWorkspace makes the owner's first workspace, "Buena Vista", as
 // CreateWorkspace makes any, unless the install has ever had one (a deleted
 // one counts: it is never made again). Every start runs it, so a new
 // install opens in a workspace rather than on the page that creates one. It
