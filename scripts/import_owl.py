@@ -1,365 +1,265 @@
 #!/usr/bin/env python3
-# Apache Ossie is the interchange. Aegir's realized OWL is the input.
-# A class becomes a Foundry type, a datatype property a prop, and an
-# object property a link. SKOS text is the description. A SHACL
-# minCount of at least 1 marks the link required. This reads the
-# triples in the file. It does not run HermiT, and it does not claim
-# to re-prove OWL entails SKOS entails SHACL.
+"""Project a realized ontology through Kvasir, then write Apache Ossie.
 
-"""Project OWL (and SKOS and SHACL in the same graph) into Ossie and Foundry."""
+Kvasir elects the tables, columns, foreign keys, and junctions and refuses
+an inconsistent ontology. This script does not walk the RDF graph itself.
+Ossie and Foundry's ontology.toml are two writings of that plan: a table
+is a type, a property column is a prop, and a foreign key or junction is
+a link.
+"""
 
 from __future__ import annotations
 
 import argparse
+import json
+import os
+import shutil
+import subprocess
 import sys
-from dataclasses import dataclass, field
 from pathlib import Path
 
-from rdflib import Graph, Namespace, URIRef
-from rdflib.namespace import OWL, RDF, RDFS, SKOS, XSD
 
-SH = Namespace("http://www.w3.org/ns/shacl#")
-
-XSD_TYPES = {
-    str(XSD.string): "string",
-    str(XSD.normalizedString): "string",
-    str(XSD.anyURI): "string",
-    str(XSD.integer): "integer",
-    str(XSD.int): "integer",
-    str(XSD.long): "integer",
-    str(XSD.nonNegativeInteger): "integer",
-    str(XSD.decimal): "number",
-    str(XSD.float): "number",
-    str(XSD.double): "number",
-    str(XSD.boolean): "boolean",
-    str(XSD.date): "date",
-    str(XSD.dateTime): "datetime",
-}
-
-OSSIE_VALUE = {
-    "string": "String",
-    "integer": "Integer",
-    "number": "Decimal",
-    "boolean": "Boolean",
-    "date": "Date",
-    "datetime": "DateTime",
-}
+def kvasir_bin() -> str:
+    named = os.environ.get("KVASIR", "").strip()
+    if named and Path(named).is_file():
+        return named
+    repo = Path(__file__).resolve().parents[1]
+    built = repo / "components" / "kvasir" / "target" / "release" / "kvasir"
+    if built.is_file():
+        return str(built)
+    found = shutil.which("kvasir")
+    if found:
+        return found
+    print(
+        "import-owl: kvasir is not built. In components/kvasir run "
+        "`cargo build --release -p kvasir-cli`.",
+        file=sys.stderr,
+    )
+    raise SystemExit(1)
 
 
-@dataclass
-class TypeDef:
-    iri: str
-    name: str
-    description: str
-    parents: list[str] = field(default_factory=list)
-    props: dict[str, str] = field(default_factory=dict)
-    key: list[str] = field(default_factory=list)
-
-
-@dataclass
-class LinkDef:
-    iri: str
-    name: str
-    source: str
-    target: str
-    description: str
-    cardinality: str
-    required: bool
-    inverse: str
-
-
-@dataclass
-class Projection:
-    title: str
-    types: list[TypeDef]
-    links: list[LinkDef]
-    prefixes: dict[str, str]
-
-
-def local_name(iri: str) -> str:
-    raw = iri.rstrip("/#")
-    piece = raw.rsplit("#", 1)[-1].rsplit("/", 1)[-1]
-    chars = []
-    for ch in piece:
-        chars.append(ch if ch.isalnum() or ch == "_" else "_")
-    name = "".join(chars).strip("_")
-    if not name or name[0].isdigit():
-        name = "T_" + name
-    return name
-
-
-def unique(name: str, taken: set[str]) -> str:
-    if name not in taken:
-        taken.add(name)
-        return name
-    n = 2
-    while f"{name}_{n}" in taken:
-        n += 1
-    chosen = f"{name}_{n}"
-    taken.add(chosen)
-    return chosen
-
-
-def literal(graph: Graph, subject, *predicates) -> str:
-    for pred in predicates:
-        values = sorted(str(v) for v in graph.objects(subject, pred))
-        if values:
-            return " ".join(values[0].split())
-    return ""
-
-
-def named(node) -> str | None:
-    return str(node) if isinstance(node, URIRef) else None
-
-
-def load_graph(paths: list[Path]) -> Graph:
-    graph = Graph()
-    for path in paths:
-        graph.parse(path)
-    return graph
-
-
-def project(graph: Graph) -> Projection:
-    classes = {
-        str(s)
-        for s in graph.subjects(RDF.type, OWL.Class)
-        if isinstance(s, URIRef) and str(s) not in {str(OWL.Thing), str(OWL.Nothing)}
-    }
-    # A SKOS concept whose defining class was not asserted still becomes a type.
-    for concept in graph.subjects(RDF.type, SKOS.Concept):
-        if isinstance(concept, URIRef):
-            classes.add(str(concept))
-
-    taken: set[str] = set()
-    by_iri: dict[str, TypeDef] = {}
-    for iri in sorted(classes):
-        name = unique(local_name(iri), taken)
-        description = literal(graph, URIRef(iri), SKOS.definition, RDFS.comment, SKOS.prefLabel, RDFS.label)
-        parents = []
-        for parent in graph.objects(URIRef(iri), RDFS.subClassOf):
-            parent_iri = named(parent)
-            if parent_iri and parent_iri in classes:
-                parents.append(parent_iri)
-        by_iri[iri] = TypeDef(iri, name, description, parents)
-
-    def prop_name(iri: str) -> str:
-        return local_name(iri)
-
-    data_props = {str(s) for s in graph.subjects(RDF.type, OWL.DatatypeProperty) if isinstance(s, URIRef)}
-    object_props = {str(s) for s in graph.subjects(RDF.type, OWL.ObjectProperty) if isinstance(s, URIRef)}
-    functional = {str(s) for s in graph.subjects(RDF.type, OWL.FunctionalProperty) if isinstance(s, URIRef)}
-
-    required_paths: set[tuple[str, str]] = set()
-    max_one: set[tuple[str, str]] = set()
-    for shape in graph.subjects(RDF.type, SH.NodeShape):
-        targets = [named(t) for t in graph.objects(shape, SH.targetClass)]
-        targets = [t for t in targets if t]
-        for prop in graph.objects(shape, SH.property):
-            path = named(next(graph.objects(prop, SH.path), None))
-            if path is None:
-                continue
-            minimum = next(graph.objects(prop, SH.minCount), None)
-            maximum = next(graph.objects(prop, SH.maxCount), None)
-            for target in targets:
-                if minimum is not None and int(minimum) >= 1:
-                    required_paths.add((target, path))
-                if maximum is not None and int(maximum) <= 1:
-                    max_one.add((target, path))
-
-    for iri in sorted(data_props):
-        node = URIRef(iri)
-        domains = [named(d) for d in graph.objects(node, RDFS.domain)]
-        domains = [d for d in domains if d in by_iri]
-        ranges = [named(r) for r in graph.objects(node, RDFS.range)]
-        foundry_type = XSD_TYPES.get(ranges[0], "string") if ranges else "string"
-        column = prop_name(iri)
-        identifying = iri in functional and (
-            column.lower() in {"id", "identifier", "code"} or column.lower().endswith("_id")
-        )
-        for domain in domains:
-            owner = by_iri[domain]
-            key = column
-            n = 2
-            while key in owner.props:
-                key = f"{column}_{n}"
-                n += 1
-            owner.props[key] = foundry_type
-            if identifying and key not in owner.key:
-                owner.key.append(key)
-
-    link_names: set[str] = set()
-    links: list[LinkDef] = []
-    inverses = {}
-    for iri in object_props:
-        other = named(next(graph.objects(URIRef(iri), OWL.inverseOf), None))
-        if other:
-            inverses[iri] = other
-    for iri in sorted(object_props):
-        node = URIRef(iri)
-        domains = [d for d in (named(x) for x in graph.objects(node, RDFS.domain)) if d in by_iri]
-        ranges = [r for r in (named(x) for x in graph.objects(node, RDFS.range)) if r in by_iri]
-        description = literal(graph, node, SKOS.definition, RDFS.comment, RDFS.label)
-        base = prop_name(iri)
-        for domain in domains:
-            for target in ranges:
-                name = unique(base if len(domains) * len(ranges) == 1 else f"{base}_{by_iri[target].name}", link_names)
-                one = iri in functional or (domain, iri) in max_one
-                inverse = inverses.get(iri, "")
-                inverse_name = local_name(inverse) if inverse in object_props else ""
-                links.append(
-                    LinkDef(
-                        iri,
-                        name,
-                        by_iri[domain].name,
-                        by_iri[target].name,
-                        description,
-                        "one" if one else "many",
-                        (domain, iri) in required_paths,
-                        inverse_name,
-                    )
-                )
-
-    # Parent IRIs become the names assigned above.
-    for item in by_iri.values():
-        item.parents = [by_iri[parent].name for parent in item.parents if parent in by_iri]
-
-    title = "Imported"
-    for ont in graph.subjects(RDF.type, OWL.Ontology):
-        label = literal(graph, ont, RDFS.label, SKOS.prefLabel)
-        if label:
-            title = label
-            break
-    prefixes = {"owl": str(OWL), "skos": str(SKOS), "sh": str(SH)}
-    return Projection(title, list(by_iri.values()), links, prefixes)
-
-
-def qname(iri: str, prefixes: dict[str, str]) -> str:
-    for prefix, base in prefixes.items():
-        if iri.startswith(base):
-            return f"{prefix}:{iri[len(base):]}"
-    return iri
+def foundry_type(sql_type: str) -> str:
+    head = sql_type.split("(", 1)[0].upper()
+    return {
+        "INTEGER": "integer",
+        "BIGINT": "integer",
+        "DECIMAL": "number",
+        "DOUBLE": "number",
+        "BOOLEAN": "boolean",
+        "DATE": "date",
+        "TIMESTAMP": "datetime",
+    }.get(head, "string")
 
 
 def yaml_quote(value: str) -> str:
     return '"' + value.replace("\\", "\\\\").replace('"', '\\"') + '"'
 
 
-def ossie_yaml(projected: Projection) -> str:
-    lines = [
-        "name: " + yaml_quote(local_name(projected.title) if projected.title != "Imported" else "Imported"),
-        "description: " + yaml_quote(
-            "Projected from OWL through Apache Ossie. Classes are entity types. "
-            "Datatype properties are relationships to a built-in value. "
-            "Object properties are relationships between entity types."
-        ),
-        "prefixes:",
-    ]
-    for prefix, iri in sorted(projected.prefixes.items()):
-        lines.append(f"  {prefix}: {yaml_quote(iri)}")
-    lines.append("concepts:")
-    for item in projected.types:
-        lines.append(f"  - name: {item.name}")
-        lines.append("    type: EntityType")
-        lines.append(f"    iri: {yaml_quote(item.iri)}")
-        if item.description:
-            lines.append(f"    description: {yaml_quote(item.description)}")
-        if item.parents:
-            lines.append("    extends: [" + ", ".join(item.parents) + "]")
-        if item.key:
-            lines.append("    identify_by: [" + ", ".join(item.key) + "]")
-        relations = [link for link in projected.links if link.source == item.name]
-        data_rels = list(item.props.items())
-        if relations or data_rels:
-            lines.append("    relationships:")
-            for prop, kind in data_rels:
-                value = OSSIE_VALUE.get(kind, "String")
-                lines.append(f"      - name: {prop}")
-                lines.append("        roles:")
-                lines.append(f"          - concept: {value}")
-                lines.append("        multiplicity: " + ("OneToOne" if prop in item.key else "ManyToOne"))
-                lines.append(f"        verbalizes: [{yaml_quote('{' + item.name + '} has ' + prop + ' {' + value + '}')}]")
-            for link in relations:
-                lines.append(f"      - name: {link.name}")
-                lines.append(f"        iri: {yaml_quote(link.iri)}")
-                if link.description:
-                    lines.append(f"        description: {yaml_quote(link.description)}")
-                lines.append("        roles:")
-                lines.append(f"          - concept: {link.target}")
-                lines.append("        multiplicity: " + ("OneToOne" if link.cardinality == "one" else "ManyToOne"))
-                lines.append(
-                    "        verbalizes: ["
-                    + yaml_quote("{" + link.source + "} " + link.name + " {" + link.target + "}")
-                    + "]"
-                )
-    lines.append("")
-    return "\n".join(lines)
-
-
 def toml_quote(value: str) -> str:
     return '"' + value.replace("\\", "\\\\").replace('"', '\\"') + '"'
 
 
-def foundry_toml(projected: Projection) -> str:
+def _columns(table: dict) -> list[dict]:
+    return list(table.get("columns") or [])
+
+
+def _props(table: dict) -> list[tuple[str, str, bool]]:
+    """Property columns: name, Foundry type, whether it is the key.
+
+    A foreign-key column is a link, not a second prop.
+    """
+    foreign = {fk.get("column") for fk in table.get("fks") or []}
+    out = []
+    for column in _columns(table):
+        if column.get("name") in foreign:
+            continue
+        if column.get("prop") or column.get("pk"):
+            out.append((column["name"], foundry_type(column.get("sql_type") or ""), bool(column.get("pk"))))
+    return out
+
+
+def _nullable(table: dict, column: str) -> bool:
+    for item in _columns(table):
+        if item.get("name") == column:
+            return bool(item.get("nullable"))
+    return True
+
+
+def ossie_yaml(plan: dict) -> str:
+    tables = list(plan.get("tables") or [])
     lines = [
-        "# Projected from OWL through Apache Ossie.",
-        "# A class is a type, a datatype property a prop, an object property a link.",
-        "# SKOS text is the description. SHACL minCount >= 1 sets required.",
-        "# The triples are what the file asserts. Entailment is not re-run.",
+        'name: "Imported"',
+        "description: "
+        + yaml_quote(
+            "Written from a Kvasir DDL plan. A table is an entity type, a property "
+            "column is a relationship to a built-in value, and a foreign key or "
+            "junction is a relationship between entity types."
+        ),
+        "concepts:",
+    ]
+    by_table = {table["name"]: table for table in tables}
+    for table in tables:
+        lines.append(f"  - name: {table['name']}")
+        lines.append("    type: EntityType")
+        if table.get("class"):
+            lines.append(f"    iri: {yaml_quote(table['class'])}")
+        description = table.get("comment") or table.get("label") or ""
+        if description:
+            lines.append(f"    description: {yaml_quote(description)}")
+        keys = [name for name, _kind, pk in _props(table) if pk]
+        if keys:
+            lines.append("    identify_by: [" + ", ".join(keys) + "]")
+        lines.append("    relationships:")
+        for name, kind, pk in _props(table):
+            value = {
+                "string": "String",
+                "integer": "Integer",
+                "number": "Decimal",
+                "boolean": "Boolean",
+                "date": "Date",
+                "datetime": "DateTime",
+            }.get(kind, "String")
+            lines.append(f"      - name: {name}")
+            lines.append("        roles:")
+            lines.append(f"          - concept: {value}")
+            lines.append("        multiplicity: " + ("OneToOne" if pk else "ManyToOne"))
+            lines.append(
+                "        verbalizes: ["
+                + yaml_quote("{" + table["name"] + "} has " + name + " {" + value + "}")
+                + "]"
+            )
+        for fk in table.get("fks") or []:
+            lines.append(f"      - name: {fk['column']}")
+            lines.append("        roles:")
+            lines.append(f"          - concept: {fk['target_table']}")
+            one = not _nullable(table, fk["column"])
+            lines.append("        multiplicity: " + ("OneToOne" if one else "ManyToOne"))
+            lines.append(
+                "        verbalizes: ["
+                + yaml_quote("{" + table["name"] + "} " + fk["column"] + " {" + fk["target_table"] + "}")
+                + "]"
+            )
+    for junction in plan.get("junctions") or []:
+        if junction["name"] in by_table:
+            continue
+        lines.append(f"  - name: {junction['name']}")
+        lines.append("    type: EntityType")
+        if junction.get("prop"):
+            lines.append(f"    iri: {yaml_quote(junction['prop'])}")
+        lines.append("    relationships:")
+        lines.append(f"      - name: {junction['subject_col']}")
+        lines.append("        roles:")
+        lines.append(f"          - concept: {junction['subject_table']}")
+        lines.append("        multiplicity: ManyToOne")
+        lines.append(
+            "        verbalizes: ["
+            + yaml_quote("{" + junction["name"] + "} " + junction["subject_col"] + " {" + junction["subject_table"] + "}")
+            + "]"
+        )
+        lines.append(f"      - name: {junction['target_col']}")
+        lines.append("        roles:")
+        lines.append(f"          - concept: {junction['target_table']}")
+        lines.append("        multiplicity: ManyToOne")
+        lines.append(
+            "        verbalizes: ["
+            + yaml_quote("{" + junction["name"] + "} " + junction["target_col"] + " {" + junction["target_table"] + "}")
+            + "]"
+        )
+    lines.append("")
+    return "\n".join(lines)
+
+
+def foundry_toml(plan: dict) -> str:
+    lines = [
+        "# Written from a Kvasir DDL plan, then as Apache Ossie.",
+        "# A table is a type, a property column a prop, a foreign key or junction a link.",
+        "# Kvasir refused this file if the ontology was inconsistent.",
         'version = "imported"',
         "",
     ]
-    for item in projected.types:
-        lines.append(f"[types.{item.name}]")
-        description = item.description
-        if item.parents:
-            parent = "Subtype of " + ", ".join(item.parents) + "."
-            description = (description + " " + parent).strip()
-        lines.append(f"description = {toml_quote(description)}")
-        if item.props:
-            body = ", ".join(f"{name} = {toml_quote(kind)}" for name, kind in item.props.items())
-            lines.append(f"props = {{ {body} }}")
-        if item.key:
-            keys = ", ".join(toml_quote(key) for key in item.key)
-            lines.append(f"key = [{keys}]")
-            idents = ", ".join(f"{key} = {toml_quote('code')}" for key in item.key)
-            lines.append(f"identifiers = {{ {idents} }}")
+    underspecified = list(plan.get("underspecified") or [])
+    if underspecified:
+        lines.append(f"# {len(underspecified)} declared classes were not elected as tables.")
         lines.append("")
-    for link in projected.links:
-        lines.append(f"[links.{link.name}]")
-        lines.append(f"description = {toml_quote(link.description)}")
-        lines.append(f"from = {toml_quote(link.source)}")
-        lines.append(f"to = {toml_quote(link.target)}")
-        lines.append(f"cardinality = {toml_quote(link.cardinality)}")
-        if link.required:
-            lines.append("required = true")
-        if link.inverse:
-            lines.append(f"inverse_of = {toml_quote(link.inverse)}")
+    tables = list(plan.get("tables") or [])
+    known = {table["name"] for table in tables}
+    for table in tables:
+        lines.append(f"[types.{table['name']}]")
+        description = table.get("comment") or table.get("label") or table.get("class") or ""
+        lines.append(f"description = {toml_quote(description)}")
+        props = _props(table)
+        if props:
+            body = ", ".join(f"{name} = {toml_quote(kind)}" for name, kind, _pk in props)
+            lines.append(f"props = {{ {body} }}")
+            keys = [name for name, _kind, pk in props if pk]
+            if keys:
+                lines.append("key = [" + ", ".join(toml_quote(key) for key in keys) + "]")
+                idents = ", ".join(f"{key} = {toml_quote('code')}" for key in keys)
+                lines.append(f"identifiers = {{ {idents} }}")
+        lines.append("")
+        for fk in table.get("fks") or []:
+            lines.append(f"[links.{table['name']}__{fk['column']}]")
+            lines.append(f"description = {toml_quote(fk.get('target_class') or '')}")
+            lines.append(f"from = {toml_quote(table['name'])}")
+            lines.append(f"to = {toml_quote(fk['target_table'])}")
+            lines.append('cardinality = "one"')
+            if not _nullable(table, fk["column"]):
+                lines.append("required = true")
+            lines.append("")
+    for junction in plan.get("junctions") or []:
+        if junction["subject_table"] not in known or junction["target_table"] not in known:
+            continue
+        lines.append(f"[links.{junction['name']}]")
+        lines.append(f"description = {toml_quote(junction.get('prop') or '')}")
+        lines.append(f"from = {toml_quote(junction['subject_table'])}")
+        lines.append(f"to = {toml_quote(junction['target_table'])}")
+        lines.append('cardinality = "many"')
         lines.append("")
     return "\n".join(lines)
 
 
-def write_projection(paths: list[Path], out: Path) -> Projection:
-    projected = project(load_graph(paths))
+def write_outputs(plan: dict, out: Path) -> None:
     out.mkdir(parents=True, exist_ok=True)
-    (out / "ontology.ossie.yaml").write_text(ossie_yaml(projected), encoding="utf-8")
-    (out / "ontology.toml").write_text(foundry_toml(projected), encoding="utf-8")
-    return projected
+    (out / "kvasir-plan.json").write_text(json.dumps(plan, indent=2) + "\n", encoding="utf-8")
+    (out / "ontology.ossie.yaml").write_text(ossie_yaml(plan), encoding="utf-8")
+    (out / "ontology.toml").write_text(foundry_toml(plan), encoding="utf-8")
+
+
+def run_kvasir(source: Path, shapes: Path | None, plan_path: Path) -> dict:
+    command = [kvasir_bin(), "ddl", str(source), "--plan", str(plan_path)]
+    if shapes is not None:
+        command.extend(["--shapes", str(shapes)])
+    proc = subprocess.run(command, capture_output=True, text=True)
+    if proc.stderr:
+        sys.stderr.write(proc.stderr)
+    if proc.returncode != 0:
+        raise SystemExit(proc.returncode or 1)
+    if not plan_path.is_file():
+        print("import-owl: kvasir wrote no plan", file=sys.stderr)
+        raise SystemExit(1)
+    return json.loads(plan_path.read_text(encoding="utf-8"))
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Project OWL into Apache Ossie and Foundry ontology.toml.")
-    parser.add_argument("owl", nargs="+", type=Path, help="RDF/XML, Turtle, or N-Triples. Manchester syntax is not read.")
-    parser.add_argument("--out", type=Path, required=True, help="Directory for ontology.ossie.yaml and ontology.toml.")
+    parser = argparse.ArgumentParser(description="Kvasir DDL plan, then Apache Ossie and Foundry ontology.toml.")
+    parser.add_argument("source", type=Path, help="Manchester .omn, .owl lowered as Manchester, .kfs, or shapes .ttl.")
+    parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--shapes", type=Path, help="SHACL file Kvasir reads beside the ontology.")
+    parser.add_argument("--plan", type=Path, help="Use this Kvasir plan JSON and do not run kvasir.")
     args = parser.parse_args(argv)
-    missing = [str(path) for path in args.owl if not path.is_file()]
-    if missing:
-        print("import-owl: not a file: " + ", ".join(missing), file=sys.stderr)
-        return 1
-    projected = write_projection(args.owl, args.out)
-    print(
-        f"import-owl: {len(projected.types)} types, {len(projected.links)} links"
-        f" -> {args.out / 'ontology.ossie.yaml'} and {args.out / 'ontology.toml'}"
-    )
+    if args.plan:
+        plan = json.loads(args.plan.read_text(encoding="utf-8"))
+    else:
+        if not args.source.is_file():
+            print(f"import-owl: not a file: {args.source}", file=sys.stderr)
+            return 1
+        args.out.mkdir(parents=True, exist_ok=True)
+        plan = run_kvasir(args.source, args.shapes, args.out / "kvasir-plan.json")
+    write_outputs(plan, args.out)
+    tables = len(plan.get("tables") or [])
+    links = sum(len(table.get("fks") or []) for table in plan.get("tables") or [])
+    links += len(plan.get("junctions") or [])
+    print(f"import-owl: {tables} types, {links} links -> {args.out}")
     return 0
 
 

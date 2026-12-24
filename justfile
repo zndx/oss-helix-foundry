@@ -8,9 +8,8 @@
 setup:
     ./scripts/setup-vista.sh
 
-# Project a realized OWL file into Apache Ossie and Foundry ontology.toml.
-# Pass RDF/XML, Turtle, or N-Triples. SKOS and SHACL in the same graph
-# are read as the annotation and constraint faces. Manchester syntax is not.
-# Entailment is not re-run: give it the OWL Aegir has already certified.
-import-owl OWL OUT:
-    uv run --no-project --with rdflib python scripts/import_owl.py {{OWL}} --out {{OUT}}
+# Kvasir elects the tables, then this writes Apache Ossie and Foundry ontology.toml.
+# The input is the realized Manchester file (.omn, or .owl Kvasir lowers as Manchester).
+# Kvasir refuses an inconsistent ontology and writes no plan.
+import-owl SOURCE OUT:
+    python3 scripts/import_owl.py {{SOURCE}} --out {{OUT}}
