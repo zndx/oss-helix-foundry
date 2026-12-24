@@ -13,6 +13,7 @@ set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 api=${FOUNDRY_API_URL:-http://127.0.0.1:8082}
 engine=${FOUNDRY_ENGINE_ADDR:-127.0.0.1:51051}
+oip_target=${FOUNDRY_ENGINE_TARGET:-127.0.0.1:51051}
 token=${FOUNDRY_LOCAL_TOKEN:?set FOUNDRY_LOCAL_TOKEN to the install token}
 project_slug=buena-vista
 project_name="Buena Vista"
@@ -92,5 +93,36 @@ step "the workspace holds ${count} ontology"
 if [[ $count -lt 1 ]]; then
   echo "setup-vista: the workspace still has no ontology" >&2
   exit 1
+fi
+step "connect Foundry to the local lattice engine over OIP"
+live=$(grpcurl -plaintext "$engine" inference.GRPCInferenceService/ServerLive)
+if ! jq -e '.live == true' >/dev/null <<<"$live"; then
+  echo "setup-vista: OIP is not live at ${engine}" >&2
+  exit 1
+fi
+ready=$(grpcurl -plaintext -d '{"name":"thinking"}' "$engine" inference.GRPCInferenceService/ModelReady | jq -r '.ready // false')
+step "OIP ServerLive at ${engine}; ModelReady thinking=${ready}"
+if [[ -n ${FOUNDRY_ENGINE_TARGET_FILE:-} ]]; then
+  target_file=$FOUNDRY_ENGINE_TARGET_FILE
+elif [[ -n ${DEVENV_STATE:-} ]]; then
+  target_file=$DEVENV_STATE/engine-target
+else
+  api_pid=$(ss -ltnp | awk '/:8082/ {if (match($0,/pid=([0-9]+)/,m)) {print m[1]; exit}}')
+  if [[ -z ${api_pid:-} ]]; then
+    echo "setup-vista: the API is not listening on :8082, so the OIP target file has nowhere to go" >&2
+    exit 1
+  fi
+  api_exe=$(readlink -f "/proc/${api_pid}/exe")
+  target_file=$(dirname "$(dirname "$api_exe")")/engine-target
+fi
+mkdir -p "$(dirname "$target_file")"
+printf '%s\n' "$oip_target" >"$target_file"
+step "wrote ${target_file} (${oip_target})"
+ai=$(api_get "/v1/workspaces/${workspace_id}/foundry/ai")
+label=$(jq -r '.ai.default.label // empty' <<<"$ai")
+if [[ $label == "Lattice engine" ]]; then
+  step "the API reports the lattice engine (capability thinking)"
+else
+  step "the API will report the lattice engine after it next starts"
 fi
 step "done. Open ${FOUNDRY_ORIGIN:-http://tinybox.dev.vista.zndx.org:3000}/ontology"

@@ -67,6 +67,9 @@ in
     SIGNALS_ENGINE_TARGET = "127.0.0.1:50551";
     SIGNALS_ADVERTISE_HOST = "tinybox.dev.vista.zndx.org";
     FOUNDRY_ADVERTISE_HOST = "tinybox.dev.vista.zndx.org";
+    # Founder's model calls go to this process over OIP. The engine does not
+    # run vLLM; it forwards the capability to the peer that does.
+    HELIX_FOUNDRY__ENGINE__TARGET = "127.0.0.1:51051";
     FOUNDRY_ENGINE_FORWARD = "gaius";
     FOUNDRY_ENGINE_PORT = "51051";
     FOUNDRY_ENGINE_BIND = "0.0.0.0";

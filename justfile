@@ -3,6 +3,7 @@
 # ends the empty start. Signals Airflow remains the runner for later
 # harvest and load flows.
 
-# Join signals-hardware and signals to Buena Vista, then create its ontology.
+# Join signals-hardware and signals to Buena Vista, create its ontology,
+# and point model calls at the local lattice engine over OIP.
 setup:
     ./scripts/setup-vista.sh

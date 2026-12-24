@@ -20,6 +20,7 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/helixdb/helix-foundry/backend/ai"
+	"github.com/helixdb/helix-foundry/backend/config"
 	"github.com/helixdb/helix-foundry/backend/connector"
 	"github.com/helixdb/helix-foundry/backend/ontologyagent"
 	foundryv1 "github.com/helixdb/helix-foundry/backend/pb/gen/go/helix/foundry/v1"
@@ -56,7 +57,7 @@ func foundryPrecondition(workspaceID, reason, msg string) error {
 func (s *Service) requireAI(ctx context.Context, workspaceID string) error {
 	// The local engine is a model option of its own: a turn can run with no
 	// workspace provider, and the engine forwards over the lattice.
-	if s.deps.Cfg != nil && s.deps.Cfg.Foundry.Engine.Target != "" {
+	if s.deps.Cfg != nil && config.LatticeTarget(s.deps.Cfg.Foundry.Engine.Target) != "" {
 		return nil
 	}
 	err := (&ai.Resolver{DB: s.deps.DB, Deployment: s.deps.AI, Plans: s.deps.AIPlans}).Usable(ctx, workspaceID)
@@ -314,6 +315,23 @@ func (s *Service) foundryAIResponse(ctx context.Context, workspaceID string, hin
 	if def := d.Current(); def != nil {
 		out.Default = &foundryv1.FoundryAIDefault{
 			Kind: kindToProto[def.Settings.Provider.Kind()], Models: modelsToProto(def.Settings.Models), Label: ai.Label(def.Settings.Provider),
+		}
+	} else if s.deps.Cfg != nil {
+		if target := config.LatticeTarget(s.deps.Cfg.Foundry.Engine.Target); target != "" {
+			// The lattice engine is the install's model path. Calls name the
+			// capability thinking and go to this process over OIP. The engine
+			// forwards to the peer that runs vLLM.
+			model := &foundryv1.FoundryAIModel{Name: "thinking"}
+			out.Default = &foundryv1.FoundryAIDefault{
+				Label: "Lattice engine",
+				Models: &foundryv1.FoundryAIModels{
+					Draft: model, Ask: model, Extract: model, Verify: model,
+				},
+			}
+			if out.Detected == nil {
+				out.Detected = &foundryv1.FoundryAIDetected{}
+			}
+			out.Detected.Summary = "Model calls go to the local lattice engine at " + target + " over OIP. The capability is thinking. That engine forwards to the peer whose Status lists it, and only that peer calls vLLM."
 		}
 	}
 	if d.Detected != nil {
