@@ -48,6 +48,34 @@ class ArchiveWorkspaceRequest(_message.Message):
     slug: str
     def __init__(self, slug: _Optional[str] = ...) -> None: ...
 
+class JoinWorkspaceRequest(_message.Message):
+    __slots__ = ("workspace_slug",)
+    WORKSPACE_SLUG_FIELD_NUMBER: _ClassVar[int]
+    workspace_slug: str
+    def __init__(self, workspace_slug: _Optional[str] = ...) -> None: ...
+
+class Membership(_message.Message):
+    __slots__ = ("workspace_slug", "project", "status")
+    WORKSPACE_SLUG_FIELD_NUMBER: _ClassVar[int]
+    PROJECT_FIELD_NUMBER: _ClassVar[int]
+    STATUS_FIELD_NUMBER: _ClassVar[int]
+    workspace_slug: str
+    project: str
+    status: str
+    def __init__(self, workspace_slug: _Optional[str] = ..., project: _Optional[str] = ..., status: _Optional[str] = ...) -> None: ...
+
+class ListMembersRequest(_message.Message):
+    __slots__ = ("workspace_slug",)
+    WORKSPACE_SLUG_FIELD_NUMBER: _ClassVar[int]
+    workspace_slug: str
+    def __init__(self, workspace_slug: _Optional[str] = ...) -> None: ...
+
+class ListMembersResponse(_message.Message):
+    __slots__ = ("members",)
+    MEMBERS_FIELD_NUMBER: _ClassVar[int]
+    members: _containers.RepeatedCompositeFieldContainer[Membership]
+    def __init__(self, members: _Optional[_Iterable[_Union[Membership, _Mapping]]] = ...) -> None: ...
+
 class Source(_message.Message):
     __slots__ = ("id", "kind", "title", "at", "uri", "workspace_slug")
     ID_FIELD_NUMBER: _ClassVar[int]

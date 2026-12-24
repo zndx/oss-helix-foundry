@@ -14,7 +14,7 @@ published `signals-engine` package.
 | product service | `zndx.foundry.v1.Foundry` (workspaces, Helix read and write, ask) |
 | federation service | `zndx.engine.v1.Engine` |
 | inference | `inference.GRPCInferenceService` (live, no resident model) |
-| protocol | `components/signals-protocol`, pinned to `f54cbec` (`zndx.foundry.v1`) |
+| protocol | `components/signals-protocol`, pinned to `971c35e` (`zndx.foundry.v1`) |
 
 `:51051` is the next lattice port after `signals-hardware` `:50951`. Foundry
 hosts no inference model, so `Status.endpoints` never names `thinking` or
@@ -66,6 +66,8 @@ grpcurl -plaintext -d '{"kind":"SERVER_QUERY_KIND_SURFACES"}' \
   127.0.0.1:51051 zndx.engine.v1.Engine/ServerQuery
 grpcurl -plaintext 127.0.0.1:51051 foundry.engine.FoundryEngine/ListComponents
 grpcurl -plaintext 127.0.0.1:51051 zndx.foundry.v1.Foundry/GetWorkspace
+grpcurl -plaintext -H 'x-signals-project: signals-hardware' -d '{}' \
+  127.0.0.1:51051 zndx.foundry.v1.Foundry/JoinWorkspace
 ```
 
 | Variable | Meaning |

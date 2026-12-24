@@ -56,6 +56,16 @@ class FoundryStub:
                 request_serializer=zndx_dot_foundry_dot_v1_dot_foundry__pb2.ArchiveWorkspaceRequest.SerializeToString,
                 response_deserializer=zndx_dot_foundry_dot_v1_dot_foundry__pb2.Workspace.FromString,
                 _registered_method=True)
+        self.JoinWorkspace = channel.unary_unary(
+                '/zndx.foundry.v1.Foundry/JoinWorkspace',
+                request_serializer=zndx_dot_foundry_dot_v1_dot_foundry__pb2.JoinWorkspaceRequest.SerializeToString,
+                response_deserializer=zndx_dot_foundry_dot_v1_dot_foundry__pb2.Membership.FromString,
+                _registered_method=True)
+        self.ListMembers = channel.unary_unary(
+                '/zndx.foundry.v1.Foundry/ListMembers',
+                request_serializer=zndx_dot_foundry_dot_v1_dot_foundry__pb2.ListMembersRequest.SerializeToString,
+                response_deserializer=zndx_dot_foundry_dot_v1_dot_foundry__pb2.ListMembersResponse.FromString,
+                _registered_method=True)
         self.ListSources = channel.unary_unary(
                 '/zndx.foundry.v1.Foundry/ListSources',
                 request_serializer=zndx_dot_foundry_dot_v1_dot_foundry__pb2.ListSourcesRequest.SerializeToString,
@@ -98,16 +108,33 @@ class FoundryServicer:
         raise NotImplementedError('Method not implemented!')
 
     def CreateWorkspace(self, request, context):
-        """Requires metadata x-signals-project. A taken slug is ALREADY_EXISTS.
+        """The Signals instance at a new facility (x-signals-project "signals").
+        A taken slug is ALREADY_EXISTS. Any other project is FAILED_PRECONDITION:
+        it joins an existing workspace instead.
         """
         context.set_code(grpc.StatusCode.UNIMPLEMENTED)
         context.set_details('Method not implemented!')
         raise NotImplementedError('Method not implemented!')
 
     def ArchiveWorkspace(self, request, context):
-        """Requires metadata x-signals-project. Archiving the same slug again
+        """The Signals instance at that facility. Archiving the same slug again
         returns the workspace as it stands.
         """
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
+    def JoinWorkspace(self, request, context):
+        """Add the caller (x-signals-project) to an existing workspace. An empty
+        slug is the peer's home workspace. Joining again returns the same
+        membership.
+        """
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
+    def ListMembers(self, request, context):
+        """Missing associated documentation comment in .proto file."""
         context.set_code(grpc.StatusCode.UNIMPLEMENTED)
         context.set_details('Method not implemented!')
         raise NotImplementedError('Method not implemented!')
@@ -164,6 +191,16 @@ def add_FoundryServicer_to_server(servicer, server):
                     servicer.ArchiveWorkspace,
                     request_deserializer=zndx_dot_foundry_dot_v1_dot_foundry__pb2.ArchiveWorkspaceRequest.FromString,
                     response_serializer=zndx_dot_foundry_dot_v1_dot_foundry__pb2.Workspace.SerializeToString,
+            ),
+            'JoinWorkspace': grpc.unary_unary_rpc_method_handler(
+                    servicer.JoinWorkspace,
+                    request_deserializer=zndx_dot_foundry_dot_v1_dot_foundry__pb2.JoinWorkspaceRequest.FromString,
+                    response_serializer=zndx_dot_foundry_dot_v1_dot_foundry__pb2.Membership.SerializeToString,
+            ),
+            'ListMembers': grpc.unary_unary_rpc_method_handler(
+                    servicer.ListMembers,
+                    request_deserializer=zndx_dot_foundry_dot_v1_dot_foundry__pb2.ListMembersRequest.FromString,
+                    response_serializer=zndx_dot_foundry_dot_v1_dot_foundry__pb2.ListMembersResponse.SerializeToString,
             ),
             'ListSources': grpc.unary_unary_rpc_method_handler(
                     servicer.ListSources,
@@ -296,6 +333,60 @@ class Foundry:
             '/zndx.foundry.v1.Foundry/ArchiveWorkspace',
             zndx_dot_foundry_dot_v1_dot_foundry__pb2.ArchiveWorkspaceRequest.SerializeToString,
             zndx_dot_foundry_dot_v1_dot_foundry__pb2.Workspace.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def JoinWorkspace(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            '/zndx.foundry.v1.Foundry/JoinWorkspace',
+            zndx_dot_foundry_dot_v1_dot_foundry__pb2.JoinWorkspaceRequest.SerializeToString,
+            zndx_dot_foundry_dot_v1_dot_foundry__pb2.Membership.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def ListMembers(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            '/zndx.foundry.v1.Foundry/ListMembers',
+            zndx_dot_foundry_dot_v1_dot_foundry__pb2.ListMembersRequest.SerializeToString,
+            zndx_dot_foundry_dot_v1_dot_foundry__pb2.ListMembersResponse.FromString,
             options,
             channel_credentials,
             insecure,

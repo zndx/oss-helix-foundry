@@ -38,8 +38,12 @@ class MetaCtx(Ctx):
         return self._meta
 
 
-def _peer():
+def _hardware():
     return MetaCtx((("x-signals-project", "signals-hardware"),))
+
+
+def _signals():
+    return MetaCtx((("x-signals-project", "signals"),))
 
 
 def test_home_workspace_is_buena_vista():
@@ -52,6 +56,15 @@ def test_home_workspace_is_buena_vista():
     assert [row.slug for row in listed.workspaces] == ["vista"]
 
 
+def test_a_join_is_still_there_after_a_restart(tmp_path):
+    path = str(tmp_path / "foundry-members.json")
+    first = FoundryProductServicer(Book(path))
+    first.JoinWorkspace(fpb.JoinWorkspaceRequest(), _hardware())
+    second = FoundryProductServicer(Book(path))
+    listed = second.ListMembers(fpb.ListMembersRequest(), Ctx())
+    assert [row.project for row in listed.members] == ["signals-hardware"]
+
+
 def test_unknown_facility_is_not_found():
     servicer = FoundryProductServicer()
     with pytest.raises(Abort) as caught:
@@ -60,21 +73,39 @@ def test_unknown_facility_is_not_found():
     assert "elko" in caught.value.details
 
 
-def test_hardware_creates_and_archives_a_facility():
+def test_hardware_and_signals_join_buena_vista():
     servicer = FoundryProductServicer()
+    hardware = servicer.JoinWorkspace(fpb.JoinWorkspaceRequest(), _hardware())
+    signals = servicer.JoinWorkspace(fpb.JoinWorkspaceRequest(workspace_slug="vista"), _signals())
+    again = servicer.JoinWorkspace(fpb.JoinWorkspaceRequest(), _hardware())
+    assert hardware.project == "signals-hardware"
+    assert hardware.workspace_slug == "vista"
+    assert hardware.status == "active"
+    assert signals.project == "signals"
+    assert again.project == "signals-hardware"
+    listed = servicer.ListMembers(fpb.ListMembersRequest(), Ctx())
+    assert [row.project for row in listed.members] == ["signals-hardware", "signals"]
+
+
+def test_only_the_signals_instance_creates_a_facility_workspace():
+    servicer = FoundryProductServicer()
+    with pytest.raises(Abort) as caught:
+        servicer.CreateWorkspace(
+            fpb.CreateWorkspaceRequest(slug="willcox", display_name="Willcox"),
+            _hardware(),
+        )
+    assert caught.value.code == grpc.StatusCode.FAILED_PRECONDITION
+    assert "join the existing one" in caught.value.details
     made = servicer.CreateWorkspace(
         fpb.CreateWorkspaceRequest(slug="willcox", display_name="Willcox"),
-        _peer(),
+        _signals(),
     )
     assert made.slug == "willcox"
     assert made.display_name == "Willcox"
-    assert made.status == "active"
-    archived = servicer.ArchiveWorkspace(fpb.ArchiveWorkspaceRequest(slug="willcox"), _peer())
+    archived = servicer.ArchiveWorkspace(fpb.ArchiveWorkspaceRequest(slug="willcox"), _signals())
     assert archived.status == "archived"
-    again = servicer.ArchiveWorkspace(fpb.ArchiveWorkspaceRequest(slug="willcox"), _peer())
-    assert again.status == "archived"
     with pytest.raises(Abort) as caught:
-        servicer.ListSources(fpb.ListSourcesRequest(workspace_slug="willcox"), Ctx())
+        servicer.JoinWorkspace(fpb.JoinWorkspaceRequest(workspace_slug="willcox"), _hardware())
     assert caught.value.code == grpc.StatusCode.FAILED_PRECONDITION
 
 
@@ -94,7 +125,7 @@ def test_taken_slug_is_already_exists():
     with pytest.raises(Abort) as caught:
         servicer.CreateWorkspace(
             fpb.CreateWorkspaceRequest(slug="vista", display_name="Buena Vista"),
-            _peer(),
+            _signals(),
         )
     assert caught.value.code == grpc.StatusCode.ALREADY_EXISTS
 
@@ -138,7 +169,7 @@ def test_graph_calls_stay_on_this_engine():
     assert seen["auth"] == "Bearer local-token"
     written = servicer.WriteGraph(
         fpb.WriteGraphRequest(ontology_id="ont", body_json="{}"),
-        _peer(),
+        _hardware(),
     )
     assert json.loads(written.body_json) == {"ok": True}
     assert seen["url"].endswith("/v1/workspaces/ws_vista/foundry/ontologies/ont/loads")

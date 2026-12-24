@@ -22,6 +22,8 @@ from foundry_engine.generated.zndx.foundry.v1 import foundry_pb2_grpc as fpb_grp
 HOME_SLUG = "vista"
 HOME_NAME = "Buena Vista"
 PROJECT_META = "x-signals-project"
+# The Signals instance commissioned with a facility. Other projects join.
+SIGNALS_PROJECT = "signals"
 ACTIVE = "active"
 ARCHIVED = "archived"
 
@@ -47,10 +49,13 @@ class Workspace:
 class Book:
     """The facilities this peer aligns with Foundry workspaces."""
 
-    def __init__(self) -> None:
+    def __init__(self, members_path: str = "") -> None:
         self._lock = threading.Lock()
         self._rows = {HOME_SLUG: Workspace(HOME_SLUG, HOME_NAME)}
+        self._members: dict[str, list[str]] = {}
+        self._members_path = members_path
         self.sources: list[fpb.Source] = []
+        self._load_members()
 
     def get(self, slug: str) -> Workspace | None:
         with self._lock:
@@ -90,6 +95,40 @@ class Book:
             if row is not None and id:
                 row.id = id
 
+    def join(self, slug: str, project: str) -> None:
+        with self._lock:
+            names = self._members.setdefault(slug, [])
+            if project not in names:
+                names.append(project)
+                self._save_members()
+
+    def members_of(self, slug: str) -> list[str]:
+        with self._lock:
+            return list(self._members.get(slug, []))
+
+    def _load_members(self) -> None:
+        if not self._members_path or not os.path.isfile(self._members_path):
+            return
+        try:
+            data = json.loads(open(self._members_path, encoding="utf-8").read())
+        except (OSError, json.JSONDecodeError):
+            return
+        if not isinstance(data, dict):
+            return
+        for slug, projects in data.items():
+            if isinstance(projects, list):
+                self._members[str(slug)] = [str(item) for item in projects if str(item).strip()]
+
+    def _save_members(self) -> None:
+        if not self._members_path:
+            return
+        os.makedirs(os.path.dirname(self._members_path) or ".", exist_ok=True)
+        tmp = self._members_path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as handle:
+            json.dump(self._members, handle, sort_keys=True)
+            handle.write("\n")
+        os.replace(tmp, self._members_path)
+
 
 class LocalApi:
     """The install's HTTP API. The token never leaves this process."""
@@ -116,9 +155,36 @@ def _meta(context) -> dict[str, str]:
     return {str(key): str(value) for key, value in (raw or ())}
 
 
-def _require_project(context) -> None:
-    if not _meta(context).get(PROJECT_META, "").strip():
+def _project(context) -> str:
+    project = _meta(context).get(PROJECT_META, "").strip()
+    if not project:
         context.abort(grpc.StatusCode.FAILED_PRECONDITION, "x-signals-project is required")
+    return project
+
+
+def _require_project(context) -> None:
+    _project(context)
+
+
+def _require_signals(context) -> str:
+    """The Signals instance at a facility. Other projects join instead."""
+    project = _project(context)
+    if project != SIGNALS_PROJECT:
+        context.abort(
+            grpc.StatusCode.FAILED_PRECONDITION,
+            "the Signals instance at a facility creates its workspace; join the existing one",
+        )
+    return project
+
+
+def members_path() -> str:
+    explicit = (os.environ.get("FOUNDRY_ENGINE_MEMBERS") or "").strip()
+    if explicit:
+        return explicit
+    state = (os.environ.get("DEVENV_STATE") or "").strip()
+    if state:
+        return os.path.join(state, "foundry-members.json")
+    return ""
 
 
 def _slug(value: str, context) -> str:
@@ -156,7 +222,7 @@ def product_from_env() -> FoundryProductServicer:
     base = (os.environ.get("FOUNDRY_API_URL") or "").strip()
     token = (os.environ.get("FOUNDRY_LOCAL_TOKEN") or "").strip()
     api = LocalApi(base, token) if base and token else None
-    servicer = FoundryProductServicer(api=api)
+    servicer = FoundryProductServicer(Book(members_path()), api)
     if api is not None:
         _remember_directory_ids(servicer)
     return servicer
@@ -198,7 +264,7 @@ class FoundryProductServicer(fpb_grpc.FoundryServicer):
         return fpb.ListWorkspacesResponse(workspaces=[row.message() for row in self.book.list()])
 
     def CreateWorkspace(self, request, context):
-        _require_project(context)
+        _require_signals(context)
         slug = _slug(request.slug, context)
         name = _name(request.display_name, context)
         directory_id = ""
@@ -223,12 +289,29 @@ class FoundryProductServicer(fpb_grpc.FoundryServicer):
         return row.message()
 
     def ArchiveWorkspace(self, request, context):
-        _require_project(context)
+        _require_signals(context)
         slug = _slug(request.slug, context)
         row = self.book.archive(slug)
         if row is None:
             context.abort(grpc.StatusCode.NOT_FOUND, f"this peer has no workspace {slug!r}")
         return row.message()
+
+    def JoinWorkspace(self, request, context):
+        project = _project(context)
+        slug = (request.workspace_slug or "").strip() or HOME_SLUG
+        row = self._active(slug, context)
+        self.book.join(row.slug, project)
+        return fpb.Membership(workspace_slug=row.slug, project=project, status=ACTIVE)
+
+    def ListMembers(self, request, context):
+        slug = (request.workspace_slug or "").strip() or HOME_SLUG
+        row = self._active(slug, context)
+        return fpb.ListMembersResponse(
+            members=[
+                fpb.Membership(workspace_slug=row.slug, project=project, status=ACTIVE)
+                for project in self.book.members_of(row.slug)
+            ]
+        )
 
     def ListSources(self, request, context):
         slug = (request.workspace_slug or "").strip() or HOME_SLUG
