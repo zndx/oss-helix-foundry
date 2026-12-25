@@ -24,7 +24,7 @@ _sym_db = _symbol_database.Default()
 
 
 
-DESCRIPTOR = _descriptor_pool.Default().AddSerializedFile(b'\n\x14\x66oundry_engine.proto\x12\x0e\x66oundry.engine\"\x15\n\x13\x45ngineStatusRequest\"K\n\x11\x45ngineStatusReply\x12\x0f\n\x07project\x18\x01 \x01(\t\x12\x0f\n\x07version\x18\x02 \x01(\t\x12\x14\n\x0c\x63\x61pabilities\x18\x03 \x03(\t\"\x17\n\x15ListComponentsRequest\"D\n\x13ListComponentsReply\x12-\n\ncomponents\x18\x01 \x03(\x0b\x32\x19.foundry.engine.Component\"e\n\tComponent\x12\n\n\x02id\x18\x01 \x01(\t\x12\r\n\x05title\x18\x02 \x01(\t\x12\x0c\n\x04kind\x18\x03 \x01(\t\x12\x0e\n\x06target\x18\x04 \x01(\t\x12\x0f\n\x07healthy\x18\x05 \x01(\x08\x12\x0e\n\x06\x64\x65tail\x18\x06 \x01(\t2\xc5\x01\n\rFoundryEngine\x12V\n\x0c\x45ngineStatus\x12#.foundry.engine.EngineStatusRequest\x1a!.foundry.engine.EngineStatusReply\x12\\\n\x0eListComponents\x12%.foundry.engine.ListComponentsRequest\x1a#.foundry.engine.ListComponentsReplyb\x06proto3')
+DESCRIPTOR = _descriptor_pool.Default().AddSerializedFile(b'\n\x14\x66oundry_engine.proto\x12\x0e\x66oundry.engine\"\x15\n\x13\x45ngineStatusRequest\"K\n\x11\x45ngineStatusReply\x12\x0f\n\x07project\x18\x01 \x01(\t\x12\x0f\n\x07version\x18\x02 \x01(\t\x12\x14\n\x0c\x63\x61pabilities\x18\x03 \x03(\t\"\x17\n\x15ListComponentsRequest\"D\n\x13ListComponentsReply\x12-\n\ncomponents\x18\x01 \x03(\x0b\x32\x19.foundry.engine.Component\"e\n\tComponent\x12\n\n\x02id\x18\x01 \x01(\t\x12\r\n\x05title\x18\x02 \x01(\t\x12\x0c\n\x04kind\x18\x03 \x01(\t\x12\x0e\n\x06target\x18\x04 \x01(\t\x12\x0f\n\x07healthy\x18\x05 \x01(\x08\x12\x0e\n\x06\x64\x65tail\x18\x06 \x01(\t\"c\n\x11\x41pplyDeltaRequest\x12\x11\n\ttenant_id\x18\x01 \x01(\t\x12\x0f\n\x07load_id\x18\x02 \x01(\t\x12\r\n\x05table\x18\x03 \x01(\t\x12\x0e\n\x06\x62ucket\x18\x04 \x01(\t\x12\x0b\n\x03key\x18\x05 \x01(\t\"?\n\x0f\x41pplyDeltaReply\x12\x15\n\rnodes_written\x18\x01 \x01(\r\x12\x15\n\redges_written\x18\x02 \x01(\r2\x97\x02\n\rFoundryEngine\x12V\n\x0c\x45ngineStatus\x12#.foundry.engine.EngineStatusRequest\x1a!.foundry.engine.EngineStatusReply\x12\\\n\x0eListComponents\x12%.foundry.engine.ListComponentsRequest\x1a#.foundry.engine.ListComponentsReply\x12P\n\nApplyDelta\x12!.foundry.engine.ApplyDeltaRequest\x1a\x1f.foundry.engine.ApplyDeltaReplyb\x06proto3')
 
 _globals = globals()
 _builder.BuildMessageAndEnumDescriptors(DESCRIPTOR, _globals)
@@ -41,6 +41,10 @@ if not _descriptor._USE_C_DESCRIPTORS:
   _globals['_LISTCOMPONENTSREPLY']._serialized_end=233
   _globals['_COMPONENT']._serialized_start=235
   _globals['_COMPONENT']._serialized_end=336
-  _globals['_FOUNDRYENGINE']._serialized_start=339
-  _globals['_FOUNDRYENGINE']._serialized_end=536
+  _globals['_APPLYDELTAREQUEST']._serialized_start=338
+  _globals['_APPLYDELTAREQUEST']._serialized_end=437
+  _globals['_APPLYDELTAREPLY']._serialized_start=439
+  _globals['_APPLYDELTAREPLY']._serialized_end=502
+  _globals['_FOUNDRYENGINE']._serialized_start=505
+  _globals['_FOUNDRYENGINE']._serialized_end=784
 # @@protoc_insertion_point(module_scope)

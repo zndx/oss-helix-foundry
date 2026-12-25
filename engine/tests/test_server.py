@@ -71,6 +71,14 @@ def test_status_advertises_ontology_and_no_model(monkeypatch):
     assert down.endpoints[0].healthy is False
 
 
+def test_apply_delta_refuses_a_notice_without_a_key():
+    world = World(lambda: _components(True))
+    native = FoundryEngineServicer(world)
+    with pytest.raises(Abort) as caught:
+        native.ApplyDelta(pb.ApplyDeltaRequest(tenant_id="t", load_id="l", table="inventory", bucket="b"), Ctx())
+    assert "key" in caught.value.details
+
+
 def test_native_status_and_components():
     world = World(lambda: _components(True))
     native = FoundryEngineServicer(world)

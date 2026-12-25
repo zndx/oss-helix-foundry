@@ -45,3 +45,25 @@ class Component(_message.Message):
     healthy: bool
     detail: str
     def __init__(self, id: _Optional[str] = ..., title: _Optional[str] = ..., kind: _Optional[str] = ..., target: _Optional[str] = ..., healthy: _Optional[bool] = ..., detail: _Optional[str] = ...) -> None: ...
+
+class ApplyDeltaRequest(_message.Message):
+    __slots__ = ("tenant_id", "load_id", "table", "bucket", "key")
+    TENANT_ID_FIELD_NUMBER: _ClassVar[int]
+    LOAD_ID_FIELD_NUMBER: _ClassVar[int]
+    TABLE_FIELD_NUMBER: _ClassVar[int]
+    BUCKET_FIELD_NUMBER: _ClassVar[int]
+    KEY_FIELD_NUMBER: _ClassVar[int]
+    tenant_id: str
+    load_id: str
+    table: str
+    bucket: str
+    key: str
+    def __init__(self, tenant_id: _Optional[str] = ..., load_id: _Optional[str] = ..., table: _Optional[str] = ..., bucket: _Optional[str] = ..., key: _Optional[str] = ...) -> None: ...
+
+class ApplyDeltaReply(_message.Message):
+    __slots__ = ("nodes_written", "edges_written")
+    NODES_WRITTEN_FIELD_NUMBER: _ClassVar[int]
+    EDGES_WRITTEN_FIELD_NUMBER: _ClassVar[int]
+    nodes_written: int
+    edges_written: int
+    def __init__(self, nodes_written: _Optional[int] = ..., edges_written: _Optional[int] = ...) -> None: ...

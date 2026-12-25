@@ -20,6 +20,10 @@ service FoundryEngine {
   // The components this process presents: site, API, ontology agent, Founder.
   // Non-secret. A target is a URL; a credential never appears.
   rpc ListComponents(ListComponentsRequest) returns (ListComponentsReply);
+  // A RustFS object for one synced table changed. This process reads that
+  // object and writes its rows into the named load. Callers send the key,
+  // not the bytes.
+  rpc ApplyDelta(ApplyDeltaRequest) returns (ApplyDeltaReply);
 }
 
 message EngineStatusRequest {}
@@ -43,4 +47,17 @@ message Component {
   string target = 4;   // URL, empty when this install does not publish it
   bool healthy = 5;
   string detail = 6;   // how the probe came out, or why it was not run
+}
+
+message ApplyDeltaRequest {
+  string tenant_id = 1;
+  string load_id = 2;
+  string table = 3;    // inventory, vendors, workflows, prospects, tracing/enriched/traces, tracing/enriched/manifest
+  string bucket = 4;
+  string key = 5;      // object key inside the bucket
+}
+
+message ApplyDeltaReply {
+  uint32 nodes_written = 1;
+  uint32 edges_written = 2;
 }

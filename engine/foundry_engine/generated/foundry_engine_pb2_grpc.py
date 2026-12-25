@@ -44,6 +44,11 @@ class FoundryEngineStub:
                 request_serializer=foundry__engine__pb2.ListComponentsRequest.SerializeToString,
                 response_deserializer=foundry__engine__pb2.ListComponentsReply.FromString,
                 _registered_method=True)
+        self.ApplyDelta = channel.unary_unary(
+                '/foundry.engine.FoundryEngine/ApplyDelta',
+                request_serializer=foundry__engine__pb2.ApplyDeltaRequest.SerializeToString,
+                response_deserializer=foundry__engine__pb2.ApplyDeltaReply.FromString,
+                _registered_method=True)
 
 
 class FoundryEngineServicer:
@@ -65,6 +70,15 @@ class FoundryEngineServicer:
         context.set_details('Method not implemented!')
         raise NotImplementedError('Method not implemented!')
 
+    def ApplyDelta(self, request, context):
+        """A RustFS object for one synced table changed. This process reads that
+        object and writes its rows into the named load. Callers send the key,
+        not the bytes.
+        """
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
 
 def add_FoundryEngineServicer_to_server(servicer, server):
     rpc_method_handlers = {
@@ -77,6 +91,11 @@ def add_FoundryEngineServicer_to_server(servicer, server):
                     servicer.ListComponents,
                     request_deserializer=foundry__engine__pb2.ListComponentsRequest.FromString,
                     response_serializer=foundry__engine__pb2.ListComponentsReply.SerializeToString,
+            ),
+            'ApplyDelta': grpc.unary_unary_rpc_method_handler(
+                    servicer.ApplyDelta,
+                    request_deserializer=foundry__engine__pb2.ApplyDeltaRequest.FromString,
+                    response_serializer=foundry__engine__pb2.ApplyDeltaReply.SerializeToString,
             ),
     }
     generic_handler = grpc.method_handlers_generic_handler(
@@ -133,6 +152,33 @@ class FoundryEngine:
             '/foundry.engine.FoundryEngine/ListComponents',
             foundry__engine__pb2.ListComponentsRequest.SerializeToString,
             foundry__engine__pb2.ListComponentsReply.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def ApplyDelta(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            '/foundry.engine.FoundryEngine/ApplyDelta',
+            foundry__engine__pb2.ApplyDeltaRequest.SerializeToString,
+            foundry__engine__pb2.ApplyDeltaReply.FromString,
             options,
             channel_credentials,
             insecure,

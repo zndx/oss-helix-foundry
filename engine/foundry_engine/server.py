@@ -19,6 +19,7 @@ import grpc
 from grpc_reflection.v1alpha import reflection
 
 from foundry_engine import __version__
+from foundry_engine.cdc import apply_delta
 from foundry_engine.components import Component, catalog, product_up
 from foundry_engine.config import (
     MODEL_CAPABILITIES,
@@ -126,6 +127,36 @@ class FoundryEngineServicer(pb_grpc.FoundryEngineServicer):
                 for item in self.world.components()
             ]
         )
+
+    def ApplyDelta(self, request, context):
+        # The caller names the object. The bytes stay in RustFS.
+        missing = [
+            name
+            for name, value in (
+                ("tenant_id", request.tenant_id),
+                ("load_id", request.load_id),
+                ("table", request.table),
+                ("bucket", request.bucket),
+                ("key", request.key),
+            )
+            if not value
+        ]
+        if missing:
+            context.abort(grpc.StatusCode.INVALID_ARGUMENT, "missing " + ", ".join(missing))
+        try:
+            nodes, edges = apply_delta(
+                request.tenant_id,
+                request.load_id,
+                request.table,
+                request.bucket,
+                request.key,
+            )
+        except ValueError as exc:
+            context.abort(grpc.StatusCode.INVALID_ARGUMENT, str(exc))
+        except Exception as exc:
+            log.exception("ApplyDelta failed")
+            context.abort(grpc.StatusCode.INTERNAL, str(exc))
+        return pb.ApplyDeltaReply(nodes_written=nodes, edges_written=edges)
 
 
 class ZndxEngineServicer(zpb_grpc.EngineServicer):
