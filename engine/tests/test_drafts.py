@@ -2,13 +2,26 @@
 
 import json
 
-from foundry_engine.drafts import CONTRACT, FoundryAgentServicer, _result
+from foundry_engine.drafts import (
+    CONTRACT,
+    DRAFT_MAX_TOKENS,
+    THINKING_MAX_TOKENS,
+    FoundryAgentServicer,
+    _complete_timeout,
+    _result,
+)
 from foundry_engine.generated.ontology_agent.v1 import agent_pb2
 
 
 class Ctx:
     def abort(self, code, details: str):
         raise AssertionError(details)
+
+
+def test_thinking_keeps_a_healthy_token_budget():
+    assert THINKING_MAX_TOKENS == 16384
+    assert DRAFT_MAX_TOKENS == 32768
+    assert _complete_timeout(DRAFT_MAX_TOKENS) >= 600
 
 
 def test_get_info_names_the_contract():

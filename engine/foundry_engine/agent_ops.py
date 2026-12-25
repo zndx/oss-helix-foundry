@@ -86,7 +86,6 @@ class AgentMethods:
                 f"Write a title of at most 60 characters for this ontology goal:\n{goal}",
                 system="You write one short title and nothing else.",
                 request_id=str(body.get("request_id") or ""),
-                max_tokens=64,
             )
         except NoPeer:
             text, prompt_tokens, completion_tokens = "", 0, 0
@@ -111,7 +110,6 @@ class AgentMethods:
                 f"{json.dumps(body)[:6000]}",
                 system="You assess ontology use. Reply with one JSON object.",
                 request_id=str(body.get("request_id") or ""),
-                max_tokens=512,
             )
         except NoPeer:
             text, prompt_tokens, completion_tokens = "", 0, 0
@@ -136,7 +134,6 @@ class AgentMethods:
                 "Reply with the single word ok.",
                 system="You answer with one word.",
                 request_id=str(body.get("request_id") or ""),
-                max_tokens=8,
             )
         except NoPeer:
             text, prompt_tokens, completion_tokens = "", 0, 0
@@ -303,7 +300,6 @@ class AgentMethods:
                 f"Answer in plain prose, with no citations.\n\n{question}\n\nOntology:\n{str(body.get('ontology_toml') or '')[:4000]}",
                 system="You answer questions about an ontology. One or two sentences. No markup.",
                 request_id=str(body.get("request_id") or ""),
-                max_tokens=512,
             )
         except NoPeer:
             text, prompt_tokens, completion_tokens = "", 0, 0

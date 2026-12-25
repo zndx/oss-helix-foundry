@@ -22,19 +22,17 @@ from foundry_engine.generated.zndx.engine.v1 import engine_pb2_grpc as zpb_grpc
 
 log = logging.getLogger("foundry.engine")
 
-# Gaius turns thinking off when a Complete carries a JSON schema, and returns
-# the object as text. A thinking completion with no schema spends the token
-# budget on reasoning and comes back empty.
-DRAFT_SCHEMA = json.dumps(
-    {
-        "type": "object",
-        "properties": {
-            "ontology_toml": {"type": "string"},
-            "mappings_toml": {"type": "string"},
-        },
-        "required": ["ontology_toml", "mappings_toml"],
-    }
-)
+# Ceilings for the thinking lane, the same numbers Gaius uses. max_tokens
+# counts the reasoning trace and the answer. A tight cap stops the trace
+# before any answer text exists. The ceiling is not a spend: the model
+# stops when it is done.
+THINKING_MAX_TOKENS = 16384
+DRAFT_MAX_TOKENS = 32768
+
+
+def _complete_timeout(max_tokens: int) -> float:
+    """Outer net for one thinking call. The trace looks idle until it ends."""
+    return float(max(600, max_tokens // 8 + 180))
 
 CONTRACT = "4.38.0"
 CAPABILITY = "thinking"
@@ -163,16 +161,18 @@ def _complete(
     prompt: str,
     request_id: str,
     system: str,
-    max_tokens: int = 8192,
+    max_tokens: int = THINKING_MAX_TOKENS,
     schema: str = "",
 ) -> tuple[str, int, int]:
     """One completion on the peer that serves thinking.
 
     Engine/Complete, not OIP ModelInfer. ModelInfer returns only the answer
-    text, and a thinking call spends the budget before that text exists.
+    text, and the reasoning trace is part of the same token budget.
     """
     if forward is None:
         raise NoPeer(CAPABILITY, ())
+    if max_tokens < THINKING_MAX_TOKENS:
+        max_tokens = THINKING_MAX_TOKENS
     target = forward.target_for(CAPABILITY)
     channel = grpc.insecure_channel(target)
     try:
@@ -185,7 +185,7 @@ def _complete(
                 temperature=0.2,
                 json_schema=schema,
             ),
-            timeout=240,
+            timeout=_complete_timeout(max_tokens),
         )
     except grpc.RpcError as exc:
         log.warning("thinking completion failed: %s", exc)
@@ -302,7 +302,7 @@ class FoundryAgentServicer(AgentMethods, agent_grpc.AgentServicer):
         *,
         system: str,
         request_id: str,
-        max_tokens: int = 4096,
+        max_tokens: int = THINKING_MAX_TOKENS,
         schema: str = "",
     ) -> tuple[str, int, int]:
         if self._complete is not None:
@@ -340,10 +340,9 @@ class FoundryAgentServicer(AgentMethods, agent_grpc.AgentServicer):
         try:
             text, prompt_tokens, completion_tokens = self.think(
                 _prompt(body, Path(self.work_dir)),
-                system="You draft Foundry ontologies. The schema's two strings are the TOML files.",
+                system="You draft Foundry ontologies. Think, then write the TOML.",
                 request_id=request_id,
-                max_tokens=8192,
-                schema=DRAFT_SCHEMA,
+                max_tokens=DRAFT_MAX_TOKENS,
             )
             result = _result(text, prompt_tokens, completion_tokens)
         except NoPeer:
