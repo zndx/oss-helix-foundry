@@ -41,7 +41,15 @@ func TestRewrite(t *testing.T) {
 		},
 		{
 			`INSERT INTO spend (id, usd) VALUES (?, ?) ON DUPLICATE KEY UPDATE usd=usd+VALUES(usd)`,
-			`INSERT INTO spend (id, usd) VALUES ($1, $2) ON CONFLICT DO UPDATE SET usd=usd+EXCLUDED.usd`,
+			`INSERT INTO spend (id, usd) VALUES ($1, $2) ON CONFLICT DO UPDATE SET usd=spend.usd+EXCLUDED.usd`,
+		},
+		{
+			`INSERT INTO foundry_review_advice_loads (load_id, workspace_id, ontology_id, due_at) VALUES (?, ?, ?, NOW(6) + INTERVAL ? MICROSECOND) ON DUPLICATE KEY UPDATE owed_at=NOW(6), due_at=GREATEST(COALESCE(due_at, NOW(6)), NOW(6) + INTERVAL ? MICROSECOND), stopped=NULL, attempts=0, failures=0`,
+			`INSERT INTO foundry_review_advice_loads (load_id, workspace_id, ontology_id, due_at) VALUES ($1, $2, $3, clock_timestamp() + ($4 * INTERVAL '1 microsecond')) ON CONFLICT DO UPDATE SET owed_at=clock_timestamp(), due_at=GREATEST(COALESCE(foundry_review_advice_loads.due_at, clock_timestamp()), clock_timestamp() + ($5 * INTERVAL '1 microsecond')), stopped=NULL, attempts=0, failures=0`,
+		},
+		{
+			`INSERT INTO foundry_load_resends (load_id, document_id, reason) VALUES (?, ?, ?) ON DUPLICATE KEY UPDATE status='owed', requests=requests+1, requested_at=NOW(6)`,
+			`INSERT INTO foundry_load_resends (load_id, document_id, reason) VALUES ($1, $2, $3) ON CONFLICT DO UPDATE SET status='owed', requests=foundry_load_resends.requests+1, requested_at=clock_timestamp()`,
 		},
 		{
 			`INSERT INTO connector_tables (id, reconciled_at) VALUES (?, ?) ON DUPLICATE KEY UPDATE reconciled_at=COALESCE(VALUES(reconciled_at), connector_tables.reconciled_at)`,
@@ -141,7 +149,19 @@ func TestRewrite(t *testing.T) {
 		},
 		{
 			`UPDATE foundry_load_jobs j JOIN foundry_loads l ON l.id = j.load_id SET j.phase=?, l.ingest_violations=? WHERE j.id=?`,
-			`UPDATE foundry_load_jobs j JOIN foundry_loads l ON l.id = j.load_id SET j.phase=$1, l.ingest_violations=$2 WHERE j.id=$3`,
+			`WITH foundry_upd_j AS (UPDATE foundry_load_jobs j SET phase=$1 FROM foundry_loads l WHERE (l.id = j.load_id) AND (j.id=$3) RETURNING j.*) UPDATE foundry_loads l SET ingest_violations=$2 FROM foundry_upd_j WHERE (l.id = foundry_upd_j.load_id) AND (foundry_upd_j.id=$3)`,
+		},
+		{
+			`DELETE l FROM foundry_load_decisions l LEFT JOIN foundry_review_decisions r ON r.ontology_id=? AND r.id=l.id WHERE l.load_id=? AND r.id IS NULL`,
+			`DELETE FROM foundry_load_decisions l WHERE NOT EXISTS (SELECT 1 FROM foundry_review_decisions r WHERE r.ontology_id=$1 AND r.id=l.id) AND (l.load_id=$2)`,
+		},
+		{
+			`DELETE l FROM foundry_review_decisions r JOIN foundry_load_decisions l ON l.load_id=? AND l.id=r.id WHERE r.ontology_id=?`,
+			`DELETE FROM foundry_load_decisions l USING foundry_review_decisions r WHERE (l.load_id=$1 AND l.id=r.id) AND (r.ontology_id=$2)`,
+		},
+		{
+			`DELETE t FROM foundry_load_decisions t WHERE t.load_id=? AND t.kind='release'`,
+			`DELETE FROM foundry_load_decisions t WHERE (t.load_id=$1) AND (t.kind='release')`,
 		},
 	}
 	for _, tc := range cases {
@@ -159,7 +179,7 @@ func TestInsertSpecAndTarget(t *testing.T) {
 		t.Fatalf("spec %q %v %v", table, cols, ok)
 	}
 	got := WithConflictTarget(q, []string{"workspace_id"})
-	if !strings.Contains(got, "ON CONFLICT (workspace_id) DO UPDATE SET usd=usd+EXCLUDED.usd") {
+	if !strings.Contains(got, "ON CONFLICT (workspace_id) DO UPDATE SET usd=spend.usd+EXCLUDED.usd") {
 		t.Fatal(got)
 	}
 }

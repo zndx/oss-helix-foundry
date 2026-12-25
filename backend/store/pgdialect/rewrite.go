@@ -45,6 +45,7 @@ func Rewrite(query string) string {
 		q = strings.TrimRight(q, " \t\r\n") + " ON CONFLICT DO NOTHING"
 	}
 	q = rewriteNullSafe(q)
+	q = rewriteDeleteJoin(q)
 	q = rewriteDeleteOrdered(q)
 	q = rewriteUpdateJoin(q)
 	q = rewriteBooleanSums(q)
@@ -394,6 +395,12 @@ func rewriteDuplicateKey(s string) string {
 				if noOpSet(set) {
 					b.WriteString("ON CONFLICT DO NOTHING")
 				} else {
+					// A bare column on the right of ON CONFLICT DO UPDATE is
+					// both the existing row and EXCLUDED. Qualify it with the
+					// inserted table, which is the existing row in MySQL.
+					if table, _, ok := InsertSpec(b.String()); ok {
+						set = qualifyConflictRHS(table, set)
+					}
 					b.WriteString("ON CONFLICT DO UPDATE SET ")
 					b.WriteString(set)
 				}
@@ -1405,9 +1412,9 @@ func deleteOrdered(s string) (string, bool) {
 	return "DELETE FROM " + table + " WHERE ctid IN (" + inner + ")", true
 }
 
-// rewriteUpdateJoin turns a single-table MySQL UPDATE ... JOIN into
-// UPDATE ... FROM. A SET that writes another joined table is left as MySQL,
-// because one Postgres UPDATE changes one table.
+// rewriteUpdateJoin turns MySQL UPDATE ... JOIN into UPDATE ... FROM.
+// A SET that writes a second table becomes one statement with a
+// data-modifying CTE, so both writes still commit together.
 func rewriteUpdateJoin(s string) string {
 	lead := len(s) - len(strings.TrimLeft(s, " \t\r\n"))
 	out, ok := updateJoin(s[lead:])
@@ -1438,6 +1445,7 @@ func updateJoin(s string) (string, bool) {
 		return "", false
 	}
 	var froms, ons []string
+	var onStarts, onEnds []int
 	for {
 		i = skipSpace(s, i)
 		_, next, ok = keywordAt(s, i, "join")
@@ -1460,12 +1468,15 @@ func updateJoin(s string) (string, bool) {
 			return "", false
 		}
 		i = skipSpace(s, next)
+		onStart := i
 		on, n, ok := readUntilKeyword(s, i, "join", "set")
 		if !ok {
 			return "", false
 		}
 		froms = append(froms, item)
 		ons = append(ons, strings.TrimSpace(on))
+		onStarts = append(onStarts, onStart)
+		onEnds = append(onEnds, n)
 		i = n
 	}
 	_, next, ok = keywordAt(s, i, "set")
@@ -1473,20 +1484,21 @@ func updateJoin(s string) (string, bool) {
 		return "", false
 	}
 	i = skipSpace(s, next)
-	set, n, whereOK := readUntilKeyword(s, i, "where")
+	setStart := i
+	set, setEnd, whereOK := readUntilKeyword(s, i, "where")
+	whereStart := -1
 	var where string
 	if whereOK {
-		_, next, ok = keywordAt(s, n, "where")
+		_, next, ok = keywordAt(s, setEnd, "where")
 		if !ok {
 			return "", false
 		}
+		whereStart = next
 		where = strings.TrimSpace(s[next:])
-	} else {
-		set = s[i:]
 	}
 	rewritten, ok := qualifySet(set, alias)
 	if !ok {
-		return "", false
+		return multiTableUpdate(s, table, alias, froms, onStarts, onEnds, setStart, setEnd, whereStart)
 	}
 	var conds []string
 	for _, on := range ons {
@@ -1524,6 +1536,571 @@ func qualifySet(set, alias string) (string, bool) {
 		return "", false
 	}
 	return strings.Join(out, ", "), true
+}
+
+// qualifyConflictRHS prefixes a bare column on the right of an ON CONFLICT
+// assignment with table, so Postgres reads the existing row. The left side
+// stays bare. A name followed by '(' is a function, and one followed or
+// preceded by '.' is already qualified (EXCLUDED.col, table.col).
+func qualifyConflictRHS(table, set string) string {
+	var b strings.Builder
+	depth := 0
+	lhs := true
+	i := 0
+	for i < len(set) {
+		if advance, ok := copyLiteral(&b, set, i); ok {
+			i = advance
+			continue
+		}
+		switch set[i] {
+		case '(':
+			depth++
+			b.WriteByte('(')
+			i++
+			continue
+		case ')':
+			if depth > 0 {
+				depth--
+			}
+			b.WriteByte(')')
+			i++
+			continue
+		case ',':
+			if depth == 0 {
+				lhs = true
+			}
+			b.WriteByte(',')
+			i++
+			continue
+		case '=':
+			if depth == 0 && lhs && !equalityOp(set, i) {
+				lhs = false
+				b.WriteByte('=')
+				i++
+				continue
+			}
+		}
+		if isIdentStart(set[i]) {
+			name, next := identAt(set, i)
+			if !(lhs && depth == 0) && qualifyName(set, i, next, name) {
+				b.WriteString(table)
+				b.WriteByte('.')
+			}
+			b.WriteString(name)
+			i = next
+			continue
+		}
+		b.WriteByte(set[i])
+		i++
+	}
+	return b.String()
+}
+
+func equalityOp(s string, i int) bool {
+	if i > 0 {
+		switch s[i-1] {
+		case '<', '>', '!':
+			return true
+		}
+	}
+	return i+1 < len(s) && (s[i+1] == '=' || s[i+1] == '>')
+}
+
+func identAt(s string, i int) (string, int) {
+	j := i + 1
+	for j < len(s) && isIdentCont(s[j]) {
+		j++
+	}
+	return s[i:j], j
+}
+
+func qualifyName(s string, i, next int, name string) bool {
+	if i > 0 && s[i-1] == '.' {
+		return false
+	}
+	j := skipSpace(s, next)
+	if j < len(s) && (s[j] == '.' || s[j] == '(') {
+		return false
+	}
+	switch strings.ToLower(name) {
+	case "and", "or", "not", "null", "true", "false", "is", "in", "like", "between",
+		"interval", "microsecond", "second", "minute", "hour", "day", "week", "month", "year", "quarter",
+		"as", "distinct", "from", "select", "where", "join", "on", "left", "right", "inner", "outer",
+		"cross", "full", "using", "excluded", "asc", "desc", "limit", "offset", "union", "all", "any",
+		"some", "exists", "cast", "signed", "unsigned", "integer", "int", "bigint", "numeric", "decimal",
+		"float", "double", "real", "boolean", "bool", "date", "time", "timestamp", "json", "jsonb", "text",
+		"unknown", "default", "case", "when", "then", "else", "end":
+		return false
+	default:
+		return true
+	}
+}
+
+// multiTableUpdate writes two tables of one MySQL UPDATE JOIN as a
+// data-modifying CTE plus a second UPDATE. Each placeholder becomes the
+// $n of its place in the original statement, so a value used by both
+// writes keeps the type of the expression it was written in.
+func multiTableUpdate(s, table, alias string, froms []string, onStarts, onEnds []int, setStart, setEnd, whereStart int) (string, bool) {
+	assigns, ok := parseSetAssigns(s, setStart, setEnd)
+	if !ok {
+		return "", false
+	}
+	by := map[string][]setAssign{}
+	var order []string
+	for _, a := range assigns {
+		if _, seen := by[a.alias]; !seen {
+			order = append(order, a.alias)
+		}
+		by[a.alias] = append(by[a.alias], a)
+	}
+	primary := by[alias]
+	if len(primary) == 0 || len(by) != 2 {
+		return "", false
+	}
+	other := ""
+	for _, name := range order {
+		if name != alias {
+			other = name
+		}
+	}
+	otherItem := ""
+	for _, item := range froms {
+		fields := strings.Fields(item)
+		if len(fields) > 0 && strings.EqualFold(fields[len(fields)-1], other) {
+			otherItem = item
+			break
+		}
+	}
+	if otherItem == "" {
+		return "", false
+	}
+	marks := questionMarks(s)
+	whereSQL := joinedWhere(s, onStarts, onEnds, whereStart, marks)
+	if whereSQL == "" {
+		return "", false
+	}
+	// Placeholders stay $n in the expression that types them. An args CTE
+	// would make every parameter text, and chunks_done is an integer.
+	cte := "foundry_upd_" + alias
+	var b strings.Builder
+	b.WriteString("WITH ")
+	b.WriteString(cte)
+	b.WriteString(" AS (UPDATE ")
+	b.WriteString(table)
+	b.WriteByte(' ')
+	b.WriteString(alias)
+	b.WriteString(" SET ")
+	writeAssigns(&b, s, primary, marks)
+	if len(froms) > 0 {
+		b.WriteString(" FROM ")
+		b.WriteString(strings.Join(froms, ", "))
+	}
+	b.WriteString(" WHERE ")
+	b.WriteString(whereSQL)
+	// RETURNING * would include the joined table too, so id is ambiguous.
+	b.WriteString(" RETURNING ")
+	b.WriteString(alias)
+	b.WriteString(".*) UPDATE ")
+	b.WriteString(otherItem)
+	b.WriteString(" SET ")
+	writeAssigns(&b, s, by[other], marks)
+	b.WriteString(" FROM ")
+	b.WriteString(cte)
+	b.WriteString(" WHERE ")
+	b.WriteString(retargetAlias(whereSQL, alias, cte))
+	return b.String(), true
+}
+
+type setAssign struct {
+	alias, col         string
+	exprStart, exprEnd int
+}
+
+func parseSetAssigns(s string, start, end int) ([]setAssign, bool) {
+	var out []setAssign
+	depth := 0
+	part := start
+	flush := func(to int) bool {
+		eq := -1
+		d := 0
+		for i := part; i < to; i++ {
+			if endLit, ok := skipLiteral(s, i); ok {
+				i = endLit - 1
+				continue
+			}
+			switch s[i] {
+			case '(':
+				d++
+			case ')':
+				if d > 0 {
+					d--
+				}
+			case '=':
+				if d == 0 && !equalityOp(s, i) {
+					eq = i
+					i = to
+				}
+			}
+		}
+		if eq < 0 {
+			return false
+		}
+		left := strings.TrimSpace(s[part:eq])
+		dot := strings.IndexByte(left, '.')
+		if dot <= 0 || strings.Contains(left[dot+1:], ".") {
+			return false
+		}
+		alias, col := left[:dot], strings.TrimSpace(left[dot+1:])
+		if alias == "" || col == "" || strings.TrimSpace(s[eq+1:to]) == "" {
+			return false
+		}
+		exprStart := eq + 1
+		for exprStart < to && unicode.IsSpace(rune(s[exprStart])) {
+			exprStart++
+		}
+		exprEnd := to
+		for exprEnd > exprStart && unicode.IsSpace(rune(s[exprEnd-1])) {
+			exprEnd--
+		}
+		out = append(out, setAssign{alias: alias, col: col, exprStart: exprStart, exprEnd: exprEnd})
+		return true
+	}
+	for i := start; i < end; i++ {
+		if endLit, ok := skipLiteral(s, i); ok {
+			i = endLit - 1
+			continue
+		}
+		switch s[i] {
+		case '(':
+			depth++
+		case ')':
+			if depth > 0 {
+				depth--
+			}
+		case ',':
+			if depth == 0 {
+				if !flush(i) {
+					return nil, false
+				}
+				part = i + 1
+			}
+		}
+	}
+	if !flush(end) {
+		return nil, false
+	}
+	return out, true
+}
+
+func writeAssigns(b *strings.Builder, s string, assigns []setAssign, marks map[int]int) {
+	for i, a := range assigns {
+		if i > 0 {
+			b.WriteString(", ")
+		}
+		b.WriteString(a.col)
+		b.WriteByte('=')
+		b.WriteString(bindRange(s, a.exprStart, a.exprEnd, marks))
+	}
+}
+
+func joinedWhere(s string, onStarts, onEnds []int, whereStart int, marks map[int]int) string {
+	var preds []string
+	for i := range onStarts {
+		preds = append(preds, "("+strings.TrimSpace(bindRange(s, onStarts[i], onEnds[i], marks))+")")
+	}
+	if whereStart >= 0 {
+		if w := strings.TrimSpace(bindRange(s, whereStart, len(s), marks)); w != "" {
+			preds = append(preds, "("+w+")")
+		}
+	}
+	return strings.Join(preds, " AND ")
+}
+
+func questionMarks(s string) map[int]int {
+	marks := map[int]int{}
+	n := 0
+	for i := 0; i < len(s); i++ {
+		if end, ok := skipLiteral(s, i); ok {
+			i = end - 1
+			continue
+		}
+		if s[i] == '?' {
+			n++
+			marks[i] = n
+		}
+	}
+	return marks
+}
+
+func bindRange(s string, start, end int, marks map[int]int) string {
+	var b strings.Builder
+	for i := start; i < end; i++ {
+		if endLit, ok := skipLiteral(s, i); ok && endLit <= end {
+			b.WriteString(s[i:endLit])
+			i = endLit - 1
+			continue
+		}
+		if s[i] == '?' {
+			fmt.Fprintf(&b, "$%d", marks[i])
+			continue
+		}
+		b.WriteByte(s[i])
+	}
+	return b.String()
+}
+
+func retargetAlias(s, alias, name string) string {
+	var b strings.Builder
+	for i := 0; i < len(s); {
+		if end, ok := skipLiteral(s, i); ok {
+			b.WriteString(s[i:end])
+			i = end
+			continue
+		}
+		if isIdentStart(s[i]) && (i == 0 || !isIdentCont(s[i-1])) {
+			id, next := identAt(s, i)
+			if strings.EqualFold(id, alias) && next < len(s) && s[next] == '.' {
+				b.WriteString(name)
+			} else {
+				b.WriteString(id)
+			}
+			i = next
+			continue
+		}
+		b.WriteByte(s[i])
+		i++
+	}
+	return b.String()
+}
+
+// rewriteDeleteJoin turns MySQL's DELETE alias FROM table alias [LEFT] JOIN
+// into DELETE FROM ... USING or NOT EXISTS. A LEFT JOIN stays an anti-join
+// when the WHERE says that alias's column IS NULL.
+func rewriteDeleteJoin(s string) string {
+	lead := len(s) - len(strings.TrimLeft(s, " \t\r\n"))
+	out, ok := deleteJoin(s[lead:])
+	if !ok {
+		return s
+	}
+	return s[:lead] + out
+}
+
+func deleteJoin(s string) (string, bool) {
+	_, next, ok := keywordAt(s, 0, "delete")
+	if !ok {
+		return "", false
+	}
+	i := skipSpace(s, next)
+	delAlias, n, ok := readIdentAt(s, i)
+	if !ok || strings.EqualFold(delAlias, "from") {
+		return "", false
+	}
+	i = skipSpace(s, n)
+	if _, next, ok = keywordAt(s, i, "from"); !ok {
+		return "", false
+	}
+	i = skipSpace(s, next)
+	type delTable struct {
+		table, alias string
+		left         bool
+		on           string
+	}
+	var tables []delTable
+	for {
+		if len(tables) > 0 {
+			i = skipSpace(s, i)
+			left := false
+			if _, next, ok = keywordAt(s, i, "left"); ok {
+				left = true
+				i = skipSpace(s, next)
+			} else if _, next, ok = keywordAt(s, i, "inner"); ok {
+				i = skipSpace(s, next)
+			}
+			if _, next, ok = keywordAt(s, i, "join"); !ok {
+				break
+			}
+			i = skipSpace(s, next)
+			table, n, ok := readIdentAt(s, i)
+			if !ok {
+				return "", false
+			}
+			i = skipSpace(s, n)
+			alias := table
+			if ja, jn, ok := readIdentAt(s, i); ok && !joinStop(ja) {
+				alias = ja
+				i = skipSpace(s, jn)
+			}
+			if _, next, ok = keywordAt(s, i, "on"); !ok {
+				return "", false
+			}
+			i = skipSpace(s, next)
+			on, n, ok := readUntilKeyword(s, i, "join", "left", "inner", "where", "order", "limit")
+			if !ok && !strings.EqualFold(strings.TrimSpace(on), "") && n != len(s) {
+				return "", false
+			}
+			// readUntilKeyword returns ok false at the end, which is a fine ON.
+			if strings.TrimSpace(on) == "" {
+				return "", false
+			}
+			tables = append(tables, delTable{table: table, alias: alias, left: left, on: strings.TrimSpace(on)})
+			i = n
+			continue
+		}
+		table, n, ok := readIdentAt(s, i)
+		if !ok {
+			return "", false
+		}
+		i = skipSpace(s, n)
+		alias := table
+		if ja, jn, ok := readIdentAt(s, i); ok && !joinStop(ja) {
+			alias = ja
+			i = skipSpace(s, jn)
+		}
+		tables = append(tables, delTable{table: table, alias: alias})
+	}
+	if len(tables) == 0 {
+		return "", false
+	}
+	var where string
+	i = skipSpace(s, i)
+	if _, next, ok = keywordAt(s, i, "where"); ok {
+		where = strings.TrimSpace(s[next:])
+	} else if i < len(s) {
+		return "", false
+	}
+	target := -1
+	for n := range tables {
+		if strings.EqualFold(tables[n].alias, delAlias) {
+			target = n
+		}
+	}
+	if target < 0 {
+		return "", false
+	}
+	preds := splitAnd(where)
+	var using, conds []string
+	for n, table := range tables {
+		if table.left {
+			var kept []string
+			found := false
+			for _, pred := range preds {
+				if isNullOf(pred, table.alias) {
+					if strings.Contains(pred, "?") {
+						return "", false
+					}
+					found = true
+					continue
+				}
+				kept = append(kept, pred)
+			}
+			if !found {
+				return "", false
+			}
+			preds = kept
+			conds = append(conds, "NOT EXISTS (SELECT 1 FROM "+table.table+" "+table.alias+" WHERE "+table.on+")")
+			continue
+		}
+		// The deleted table's ON still chooses its rows. It is not a USING source.
+		if strings.TrimSpace(table.on) != "" {
+			conds = append(conds, "("+table.on+")")
+		}
+		if n != target {
+			using = append(using, table.table+" "+table.alias)
+		}
+	}
+	for _, pred := range preds {
+		if pred != "" {
+			conds = append(conds, "("+pred+")")
+		}
+	}
+	var b strings.Builder
+	b.WriteString("DELETE FROM ")
+	b.WriteString(tables[target].table)
+	b.WriteByte(' ')
+	b.WriteString(tables[target].alias)
+	if len(using) > 0 {
+		b.WriteString(" USING ")
+		b.WriteString(strings.Join(using, ", "))
+	}
+	if len(conds) > 0 {
+		b.WriteString(" WHERE ")
+		b.WriteString(strings.Join(conds, " AND "))
+	}
+	return b.String(), true
+}
+
+func joinStop(word string) bool {
+	switch strings.ToLower(word) {
+	case "on", "set", "join", "left", "inner", "right", "where", "order", "limit":
+		return true
+	default:
+		return false
+	}
+}
+
+func splitAnd(s string) []string {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return nil
+	}
+	var parts []string
+	depth := 0
+	start := 0
+	for i := 0; i < len(s); i++ {
+		if end, ok := skipLiteral(s, i); ok {
+			i = end - 1
+			continue
+		}
+		switch s[i] {
+		case '(':
+			depth++
+		case ')':
+			if depth > 0 {
+				depth--
+			}
+		default:
+			if depth == 0 {
+				if _, next, ok := keywordAt(s, i, "and"); ok {
+					parts = append(parts, strings.TrimSpace(s[start:i]))
+					i = next - 1
+					start = next
+				}
+			}
+		}
+	}
+	parts = append(parts, strings.TrimSpace(s[start:]))
+	return parts
+}
+
+func isNullOf(pred, alias string) bool {
+	p := strings.TrimSpace(pred)
+	for strings.HasPrefix(p, "(") && strings.HasSuffix(p, ")") {
+		end := matchParen(p, 0)
+		if end != len(p)-1 {
+			break
+		}
+		p = strings.TrimSpace(p[1:end])
+	}
+	name, rest, ok := takeIdent(p)
+	if !ok || !strings.EqualFold(name, alias) {
+		return false
+	}
+	rest = strings.TrimSpace(rest)
+	if !strings.HasPrefix(rest, ".") {
+		return false
+	}
+	_, rest, ok = takeIdent(strings.TrimSpace(rest[1:]))
+	if !ok {
+		return false
+	}
+	rest = strings.TrimSpace(rest)
+	_, next, ok := keywordAt(rest, 0, "is")
+	if !ok {
+		return false
+	}
+	rest = strings.TrimSpace(rest[next:])
+	_, next, ok = keywordAt(rest, 0, "null")
+	return ok && strings.TrimSpace(rest[next:]) == ""
 }
 
 func readIdentAt(s string, i int) (string, int, bool) {
