@@ -16,6 +16,10 @@ func TestRewrite(t *testing.T) {
 			`SELECT id FROM workspaces WHERE id = $1 AND deleted_at IS NULL FOR UPDATE`,
 		},
 		{
+			"SELECT COALESCE(MAX(version), 0) + 1 FROM foundry_ontology_versions\nWHERE ontology_id=? FOR UPDATE",
+			"SELECT COALESCE(MAX(version), 0) + 1 FROM (SELECT * FROM foundry_ontology_versions\nWHERE ontology_id=$1 FOR UPDATE) AS foundry_locked",
+		},
+		{
 			"INSERT INTO users (id, email, display_name) VALUES (?, ?, ?)\nON DUPLICATE KEY UPDATE id = id",
 			"INSERT INTO users (id, email, display_name) VALUES ($1, $2, $3)\nON CONFLICT DO NOTHING",
 		},

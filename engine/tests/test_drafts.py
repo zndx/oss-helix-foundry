@@ -48,6 +48,38 @@ def test_a_reply_without_fences_is_a_model_failure():
     assert result["bundle"] is None
 
 
+def test_prose_around_a_toml_fence_keeps_the_last_draft():
+    text = (
+        "Here is the plan.\n\n```toml\nversion = \"draft\"\n[types.Old]\ndescription = \"First try.\"\n```\n"
+        "Revised.\n\n```toml\nversion = \"draft\"\n[types.AgentTrace]\ndescription = \"A trace.\"\n```\n"
+    )
+    result = _result(text, 1, 2)
+    assert result["status"] == "done"
+    assert "[types.AgentTrace]" in result["draft"]["ontology_toml"]
+    assert "[types.Old]" not in result["draft"]["ontology_toml"]
+
+
+def test_bare_toml_is_the_ontology():
+    text = '[types.GpuSku]\ndescription = "A GPU."\nprops = { sku = "string" }\nkey = ["sku"]\n'
+    result = _result(text, 4, 9)
+    assert result["status"] == "done"
+    assert "[types.GpuSku]" in result["draft"]["ontology_toml"]
+    assert result["draft"]["mappings_toml"].startswith('version = "draft"')
+
+
+def test_a_schema_object_is_the_two_files():
+    text = json.dumps(
+        {
+            "ontology_toml": '[types.Person]\ndescription = "A person."\n',
+            "mappings_toml": "# sources\n",
+        }
+    )
+    result = _result(text, 1, 2)
+    assert result["status"] == "done"
+    assert result["draft"]["ontology_toml"].startswith('version = "draft"')
+    assert "[types.Person]" in result["draft"]["ontology_toml"]
+
+
 def test_goal_and_sources_follow_the_contract_shape(tmp_path):
     table = tmp_path / "people.jsonl"
     table.write_text('{"name":"Ada"}\n', encoding="utf-8")

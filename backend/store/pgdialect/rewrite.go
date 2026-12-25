@@ -37,6 +37,7 @@ func IsPostgresDSN(dsn string) bool {
 // become $1, $2, ... in the order they appear outside strings and comments.
 func Rewrite(query string) string {
 	q := dropIndexHints(query)
+	q = liftAggregateLock(q)
 	q = dropFromDual(q)
 	q, ignored := dropInsertIgnore(q)
 	q = rewriteDuplicateKey(q)
@@ -101,6 +102,36 @@ func WithConflictTarget(query string, cols []string) string {
 		return query
 	}
 	return query[:at] + "ON CONFLICT (" + strings.Join(cols, ", ") + ") DO UPDATE" + query[at+len(mark):]
+}
+
+// liftAggregateLock moves FOR UPDATE under an aggregate. Postgres rejects
+// FOR UPDATE on MAX/COUNT; locking the rows in a subquery and aggregating
+// outside is the same lock.
+func liftAggregateLock(q string) string {
+	trimmed := strings.TrimSpace(q)
+	upper := strings.ToUpper(trimmed)
+	lock := ""
+	for _, suffix := range []string{"FOR UPDATE SKIP LOCKED", "FOR UPDATE"} {
+		if strings.HasSuffix(upper, suffix) {
+			lock = trimmed[len(trimmed)-len(suffix):]
+			trimmed = strings.TrimSpace(trimmed[:len(trimmed)-len(suffix)])
+			break
+		}
+	}
+	if lock == "" {
+		return q
+	}
+	from := strings.Index(strings.ToUpper(trimmed), " FROM ")
+	if from < 0 || !strings.HasPrefix(strings.ToUpper(strings.TrimSpace(trimmed)), "SELECT") {
+		return q
+	}
+	list := strings.ToUpper(trimmed[:from])
+	if !strings.Contains(list, "MAX(") && !strings.Contains(list, "MIN(") && !strings.Contains(list, "SUM(") && !strings.Contains(list, "COUNT(") && !strings.Contains(list, "AVG(") {
+		return q
+	}
+	selectList := strings.TrimSpace(trimmed[len("SELECT"):from])
+	rest := strings.TrimSpace(trimmed[from+len(" FROM "):])
+	return "SELECT " + selectList + " FROM (SELECT * FROM " + rest + " " + lock + ") AS foundry_locked"
 }
 
 func dropIndexHints(s string) string {

@@ -7,6 +7,7 @@ thinking completion. Only Gaius calls vLLM. This process does not.
 from __future__ import annotations
 
 import json
+import logging
 import os
 from pathlib import Path
 
@@ -16,7 +17,24 @@ from foundry_engine.agent_ops import AgentMethods
 from foundry_engine.forward import NoPeer
 from foundry_engine.generated.ontology_agent.v1 import agent_pb2 as agent_pb
 from foundry_engine.generated.ontology_agent.v1 import agent_pb2_grpc as agent_grpc
-from foundry_engine.oip_codec import Completion, frame_of, infer_request
+from foundry_engine.generated.zndx.engine.v1 import engine_pb2 as zpb
+from foundry_engine.generated.zndx.engine.v1 import engine_pb2_grpc as zpb_grpc
+
+log = logging.getLogger("foundry.engine")
+
+# Gaius turns thinking off when a Complete carries a JSON schema, and returns
+# the object as text. A thinking completion with no schema spends the token
+# budget on reasoning and comes back empty.
+DRAFT_SCHEMA = json.dumps(
+    {
+        "type": "object",
+        "properties": {
+            "ontology_toml": {"type": "string"},
+            "mappings_toml": {"type": "string"},
+        },
+        "required": ["ontology_toml", "mappings_toml"],
+    }
+)
 
 CONTRACT = "4.38.0"
 CAPABILITY = "thinking"
@@ -34,17 +52,22 @@ def _usage(prompt_tokens: int = 0, completion_tokens: int = 0) -> dict:
 
 
 def _fenced(text: str, name: str) -> str:
+    """The last fenced block with this language. A model often drafts twice."""
     marker = f"```{name}"
-    start = text.find(marker)
-    if start < 0:
-        return ""
-    rest = text[start + len(marker) :]
-    if rest.startswith("\n"):
-        rest = rest[1:]
-    end = rest.find("```")
-    if end < 0:
-        return ""
-    return rest[:end].strip()
+    found = ""
+    start = 0
+    while True:
+        at = text.find(marker, start)
+        if at < 0:
+            return found
+        rest = text[at + len(marker) :]
+        if rest.startswith("\n"):
+            rest = rest[1:]
+        end = rest.find("```")
+        if end < 0:
+            return found
+        found = rest[:end].strip()
+        start = at + len(marker) + end
 
 
 def _clip(work: Path, relative: str, limit: int = 4000) -> str:
@@ -119,8 +142,7 @@ def _prompt(body: dict, work: Path) -> str:
         "Draft a Foundry ontology for this goal.\n\n"
         f"{_goal(body)}\n\n"
         f"{_sources(body, work)}\n\n"
-        "Reply with exactly two fenced blocks and nothing else.\n"
-        "```ontology\n"
+        "ontology_toml is Foundry TOML. One type per kind of thing, one link per relationship.\n"
         'version = "draft"\n'
         "[types.Person]\n"
         'description = "A person."\n'
@@ -131,11 +153,8 @@ def _prompt(body: dict, work: Path) -> str:
         'from = "Person"\n'
         'to = "Company"\n'
         'cardinality = "many"\n'
-        "```\n"
-        "```mappings\n"
-        'version = "draft"\n'
-        "# how each source fills the types\n"
-        "```\n"
+        "\n"
+        "mappings_toml starts with version = \"draft\" and says how each source fills those types.\n"
     )
 
 
@@ -144,23 +163,88 @@ def _complete(
     prompt: str,
     request_id: str,
     system: str,
-    max_tokens: int = 4096,
+    max_tokens: int = 8192,
+    schema: str = "",
 ) -> tuple[str, int, int]:
+    """One completion on the peer that serves thinking.
+
+    Engine/Complete, not OIP ModelInfer. ModelInfer returns only the answer
+    text, and a thinking call spends the budget before that text exists.
+    """
     if forward is None:
         raise NoPeer(CAPABILITY, ())
-    response = forward.infer(
-        infer_request(
-            Completion(
+    target = forward.target_for(CAPABILITY)
+    channel = grpc.insecure_channel(target)
+    try:
+        reply = zpb_grpc.EngineStub(channel).Complete(
+            zpb.CompleteRequest(
                 capability=CAPABILITY,
-                system_prompt=system,
                 prompt=prompt,
+                system_prompt=system,
                 max_tokens=max_tokens,
-                request_id=request_id,
-            )
+                temperature=0.2,
+                json_schema=schema,
+            ),
+            timeout=240,
         )
-    )
-    frame = frame_of(response)
-    return frame.completion or frame.text_delta, frame.prompt_tokens, frame.completion_tokens
+    except grpc.RpcError as exc:
+        log.warning("thinking completion failed: %s", exc)
+        return "", 0, 0
+    finally:
+        channel.close()
+    text = reply.text or ""
+    if not text and reply.reasoning_content:
+        text = reply.reasoning_content
+    if not text:
+        log.warning(
+            "thinking completion was empty finish=%s tokens=%s",
+            reply.finish_reason,
+            reply.completion_tokens,
+        )
+    return text, int(reply.prompt_tokens), int(reply.completion_tokens)
+
+
+def _json_object(text: str) -> dict | None:
+    raw = text.strip()
+    if raw.startswith("```"):
+        raw = raw.split("\n", 1)[-1]
+        if raw.rstrip().endswith("```"):
+            raw = raw.rstrip()[: raw.rstrip().rfind("```")]
+    try:
+        parsed = json.loads(raw)
+    except json.JSONDecodeError:
+        return None
+    return parsed if isinstance(parsed, dict) else None
+
+
+def _with_version(text: str) -> str:
+    body = text.strip()
+    if not body:
+        return ""
+    if "version" not in body and "[types." in body:
+        return 'version = "draft"\n\n' + body
+    return body
+
+
+def _files_of(text: str) -> tuple[str, str]:
+    """The two TOML files, from a schema object or from fences."""
+    parsed = _json_object(text)
+    if parsed is not None:
+        ontology = parsed.get("ontology_toml")
+        mappings = parsed.get("mappings_toml")
+        if isinstance(ontology, str) and isinstance(mappings, str):
+            return _with_version(ontology), _with_version(mappings)
+    ontology = _fenced(text, "ontology") or _fenced(text, "toml")
+    mappings = _fenced(text, "mappings")
+    if ontology:
+        if not mappings:
+            mappings = 'version = "draft"\n'
+        return _with_version(ontology), _with_version(mappings)
+    # The model often answers with the ontology itself, and no mappings file.
+    body = text.strip()
+    if "[types." in body:
+        return _with_version(body), 'version = "draft"\n'
+    return "", ""
 
 
 def _failed(reason: str, prompt_tokens: int = 0, completion_tokens: int = 0) -> dict:
@@ -179,9 +263,17 @@ def _failed(reason: str, prompt_tokens: int = 0, completion_tokens: int = 0) -> 
 
 
 def _result(text: str, prompt_tokens: int, completion_tokens: int, *, reason: str = "malformed") -> dict:
-    ontology = _fenced(text, "ontology")
-    mappings = _fenced(text, "mappings")
+    ontology, mappings = _files_of(text)
     if not ontology or not mappings or "version" not in ontology:
+        if not text:
+            reason = "truncated"
+        if len(text) > 400:
+            path = Path(os.environ.get("FOUNDRY_AGENT_WORKDIR", "/tmp/foundry-agent")) / "last-draft.txt"
+            try:
+                path.write_text(text, encoding="utf-8")
+            except OSError:
+                pass
+        log.warning("draft text did not parse chars=%s head=%r", len(text), text[:500])
         return _failed(reason, prompt_tokens, completion_tokens)
     return {
         "status": "done",
@@ -204,10 +296,18 @@ class FoundryAgentServicer(AgentMethods, agent_grpc.AgentServicer):
         self.work_dir = work_dir
         self._complete = complete
 
-    def think(self, prompt: str, *, system: str, request_id: str, max_tokens: int = 4096) -> tuple[str, int, int]:
+    def think(
+        self,
+        prompt: str,
+        *,
+        system: str,
+        request_id: str,
+        max_tokens: int = 4096,
+        schema: str = "",
+    ) -> tuple[str, int, int]:
         if self._complete is not None:
             return self._complete(prompt)
-        return _complete(self.forward, prompt, request_id, system, max_tokens)
+        return _complete(self.forward, prompt, request_id, system, max_tokens, schema)
 
     def GetInfo(self, request, context):
         return agent_pb.GetInfoResponse(
@@ -240,8 +340,10 @@ class FoundryAgentServicer(AgentMethods, agent_grpc.AgentServicer):
         try:
             text, prompt_tokens, completion_tokens = self.think(
                 _prompt(body, Path(self.work_dir)),
-                system="You draft Foundry ontologies. You answer only with the two requested fences.",
+                system="You draft Foundry ontologies. The schema's two strings are the TOML files.",
                 request_id=request_id,
+                max_tokens=8192,
+                schema=DRAFT_SCHEMA,
             )
             result = _result(text, prompt_tokens, completion_tokens)
         except NoPeer:
