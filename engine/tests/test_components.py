@@ -40,7 +40,8 @@ def test_unconfigured_agent_is_honest(monkeypatch):
     items = {item.id: item for item in catalog(transport)}
     assert items["site"].detail == "The site URL is not set."
     assert items["api"].detail == "The API URL is not set."
-    assert items["ontology-agent"].detail == "The ontology agent is not published on this install."
+    assert items["ontology-agent"].healthy is True
+    assert items["ontology-agent"].detail.startswith("This process serves ontology_agent")
     assert items["founder"].healthy is False
     assert product_up(list(items.values())) is False
 

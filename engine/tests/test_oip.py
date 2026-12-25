@@ -85,6 +85,25 @@ def test_locate_skips_a_peer_that_does_not_advertise():
     assert locate("thinking", ("down", "other", "gaius"), status=status_coded, client=Client) == "gaius"
 
 
+def test_a_healthy_status_is_enough_when_model_ready_is_false():
+    def status(seed: str):
+        report = zpb.StatusResponse(project=seed)
+        report.endpoints.append(zpb.Endpoint(capability="thinking", model="Qwen/Qwen3.8-27B", healthy=True))
+        return report
+
+    class Client:
+        def __init__(self, seed: str) -> None:
+            self.seed = seed
+
+        def ready(self, name: str) -> bool:
+            raise AssertionError(name)
+
+        def close(self) -> None:
+            return None
+
+    assert locate("thinking", ("gaius",), status=status, client=Client) == "gaius"
+
+
 def test_locate_uses_model_ready_when_there_is_no_engine_face():
     def status(seed: str):
         error = grpc.RpcError()

@@ -77,7 +77,7 @@ grpcurl -plaintext -H 'x-signals-project: signals-hardware' -d '{}' \
 | `FOUNDRY_PRIMARY_UI` | Advertised site. A loopback URL is omitted unless `FOUNDRY_ADVERTISE_HOST` rewrites it. |
 | `FOUNDRY_SITE_URL` | Probe target for the site. Default `http://127.0.0.1:3000`. Set empty to mark it unconfigured. |
 | `FOUNDRY_API_URL` | Probe target for the API. Default `http://127.0.0.1:8081`. |
-| `FOUNDRY_ONTOLOGY_AGENT_URL` | Probe target for the ontology agent. Default empty: a local install does not publish it. |
+| `FOUNDRY_ONTOLOGY_AGENT_URL` | Probe target for an external ontology agent. Default empty: this process serves `ontology_agent.v1.Agent`, and model steps go to the thinking peer. |
 | `FOUNDRY_ENGINE_PEERS` | `name=host:port` pairs, comma-separated, returned by `ServerQuery` PEERS. |
 | `FOUNDRY_ENGINE_DIRECTORY` | When set, Announce this engine to that `host:port` every 30 seconds. |
 | `FOUNDRY_ADVERTISE_HOST` | Hostname other engines dial. Loopback is never published as a surface. |

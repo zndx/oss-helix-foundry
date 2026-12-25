@@ -172,6 +172,7 @@ def test_reflection_lists_the_three_faces():
         assert "foundry.engine.FoundryEngine" in names
         assert "zndx.foundry.v1.Foundry" in names
         assert "inference.GRPCInferenceService" in names
+        assert "ontology_agent.v1.Agent" in names
         status = zpb_grpc.EngineStub(channel).Status(zpb.StatusRequest(), timeout=3)
         assert status.project == PROJECT
         assert status.endpoints[0].capability == PRODUCT_CAPABILITY

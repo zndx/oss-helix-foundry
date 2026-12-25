@@ -54,26 +54,27 @@ def engine_status(target: str, *, timeout: float = 3.0):
 
 
 def locate(capability: str, seeds: tuple[str, ...], *, status=engine_status, client=OipClient) -> str:
-    """The first seed whose OIP face is ready for `capability`.
+    """The first seed that serves `capability`.
 
-    `status` and `client` are the seams a test replaces. Production passes
-    the real Engine/Status and OipClient, so a signals peer and a direct OIP
-    server share the readiness call.
+    A signals peer is chosen from Engine/Status: a healthy endpoint for the
+    capability is enough. Gaius advertises `thinking` that way and answers
+    ModelInfer, while ModelReady stays false for the capability name.
+    A server with no Engine face is chosen by ModelReady alone.
+
+    `status` and `client` are the seams a test replaces.
     """
     asked: list[str] = []
     for seed in seeds:
         asked.append(seed)
-        direct = False
         try:
             report = status(seed)
         except grpc.RpcError as exc:
             if exc.code() != grpc.StatusCode.UNIMPLEMENTED:
                 continue
-            direct = True
             report = None
-        if report is not None and not any(
-            endpoint.capability == capability and endpoint.healthy for endpoint in report.endpoints
-        ):
+        if report is not None:
+            if any(endpoint.capability == capability and endpoint.healthy for endpoint in report.endpoints):
+                return seed
             continue
         peer = client(seed)
         try:
@@ -81,8 +82,6 @@ def locate(capability: str, seeds: tuple[str, ...], *, status=engine_status, cli
                 return seed
         finally:
             peer.close()
-        if direct:
-            continue
     raise NoPeer(capability, tuple(asked))
 
 

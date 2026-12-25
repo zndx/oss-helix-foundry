@@ -63,7 +63,7 @@ _SPECS = (
         "agent",
         "FOUNDRY_ONTOLOGY_AGENT_URL",
         "",
-        "The ontology agent is not published on this install.",
+        "This process serves ontology_agent.v1.Agent. Completions use the thinking capability.",
     ),
 )
 
@@ -104,7 +104,9 @@ def catalog(transport: Transport | None = None) -> list[Component]:
     api: Component | None = None
     for spec in _SPECS:
         target = _url(spec)
-        if not target:
+        if spec.id == "ontology-agent" and not target:
+            item = Component(spec.id, spec.title, spec.kind, "grpc://127.0.0.1:51051", True, spec.absent)
+        elif not target:
             item = Component(spec.id, spec.title, spec.kind, "", False, spec.absent)
         else:
             healthy, detail = _probe(target, send)

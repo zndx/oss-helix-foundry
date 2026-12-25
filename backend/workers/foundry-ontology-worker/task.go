@@ -107,11 +107,17 @@ func New(d Deps) (*Task, error) {
 		return nil, fmt.Errorf("foundry-ontology-worker: %w", err)
 	}
 	limits := cfg.Agent.Limits
-	t.generator = &ontologyagent.Generator{
+	gen := &ontologyagent.Generator{
 		DB: d.DB, Snapshots: snapshots, Documents: document.New(client, d.Cfg.Foundry.Sync.DataBucket), Agent: agent, AI: resolver,
 		WorkDir: cfg.Agent.WorkDir, MaxWorkBytes: cfg.Agent.MaxWorkBytes, Now: time.Now, Enrichment: d.Cfg.Foundry.Enrichment.Enabled,
 		Limits: ontologyagent.Limits{MaxUSD: limits.MaxUSD, MaxSteps: uint32(limits.MaxSteps), MaxWallSecs: uint64(limits.MaxWallSecs)},
 	}
+	if config.LatticeTarget(d.Cfg.Foundry.Engine.Target) != "" {
+		// The local engine drafts. It asks Gaius for thinking completions.
+		// The workspace has no provider key to hand the engine.
+		gen.AI = ontologyagent.LatticeDrafter{}
+	}
+	t.generator = gen
 	// A revision's evaluation reads the load through the pod's read-only
 	// proxy. One read waits up to the agent's Helix timeout; the margin
 	// covers the gateway's own. A read the gateway turned away is sent
