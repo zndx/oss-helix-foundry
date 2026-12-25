@@ -242,6 +242,12 @@ func (g *Generator) run(ctx context.Context, gen *model.OntologyGeneration, exte
 	info, err := g.Agent.Info(infoCtx)
 	cancelInfo()
 	if err != nil {
+		// The local engine answers this when Foundry dialed it for a draft.
+		// That is not a sidecar that is still starting: retrying will not
+		// make this engine draft, and it does not call vLLM itself.
+		if st, ok := status.FromError(err); ok && st.Code() == codes.FailedPrecondition && st.Message() != "" {
+			return result, &ontologygen.Failure{Permanent: true, Message: st.Message(), Err: err}
+		}
 		return result, &ontologygen.Failure{Message: "the ontology agent is unavailable; Helix will retry", Err: err}
 	}
 	if info.GetContractVersion() != ContractVersion {

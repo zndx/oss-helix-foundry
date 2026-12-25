@@ -27,7 +27,9 @@ from foundry_engine.config import (
     bind_host,
     grpc_port,
 )
+from foundry_engine.drafts import DraftGapServicer
 from foundry_engine.forward import Forward, NoPeer, parse_seeds
+from foundry_engine.generated.ontology_agent.v1 import agent_pb2_grpc as agent_grpc
 from foundry_engine.generated import foundry_engine_pb2 as pb
 from foundry_engine.generated import foundry_engine_pb2_grpc as pb_grpc
 from foundry_engine.generated.inference import open_inference_grpc_pb2 as opb
@@ -242,6 +244,7 @@ def build_server(world: World | None = None, forward: Forward | None = None) -> 
     from foundry_engine.oip import OipInferenceServicer
 
     opb_grpc.add_GRPCInferenceServiceServicer_to_server(OipInferenceServicer(forward), server)
+    agent_grpc.add_AgentServicer_to_server(DraftGapServicer(), server)
     enable_reflection(server)
     return server
 

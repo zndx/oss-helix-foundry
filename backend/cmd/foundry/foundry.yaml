@@ -7,9 +7,9 @@
 #   HELIX_DB_DSN, HELIX_LOCAL__SITE_TOKEN, HELIX_LOCAL__S3__SECRET_ACCESS_KEY,
 #   HELIX_FOUNDRY__CONNECTORS__CURRENT_KEY.
 # Every listener is inside the compose stack's shared network namespace: the
-# ontology agent serves 127.0.0.1:50051 (foundry.ontology.agent.addr and its
-# siblings for graph, ask and read), and the graph and read proxies hand it
-# 127.0.0.1 addresses.
+# Foundry dials only its local engine, 127.0.0.1:51051. That engine forwards
+# the thinking capability to the Gaius engine. Only Gaius calls vLLM.
+# 127.0.0.1:50051 is Gaius, not an ontology agent.
 
 local:
   # Where the browser reaches the site, its FOUNDRY_ORIGIN: the links agents
@@ -90,6 +90,9 @@ foundry:
     http: { listen: "127.0.0.1:8098" }
     timeout: "45m"
     agent:
+      # The local engine. Not Gaius on :50051.
+      addr: "127.0.0.1:51051"
+      work_dir: "/tmp/foundry-agent"
       limits:
         max_usd: 10
         max_steps: 200
@@ -97,14 +100,17 @@ foundry:
   # Spend caps on the owner's own model keys.
   graph:
     http: { listen: "127.0.0.1:8099" }
+    agent: { addr: "127.0.0.1:51051", work_dir: "/tmp/foundry-agent" }
     max_job_usd: 20
     monthly_usd: 100
   read:
+    agent_addr: "127.0.0.1:51051"
     grpc: { listen: "127.0.0.1:50068" }
     http: { listen: "127.0.0.1:8100" }
   ask:
     # foundry-read already listens on 8100 in this process.
     http: { listen: "127.0.0.1:8101" }
+    agent: { addr: "127.0.0.1:51051" }
     # The hosted caps, $0.50 and 20 steps, and the most time the agent gives
     # a question, under the five minutes its prompt cache lives, for a model
     # server on this machine.
