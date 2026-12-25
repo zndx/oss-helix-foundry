@@ -49,8 +49,10 @@ func (r *reader) Title(ctx context.Context, req *foundryreadv1.TitleRequest) (*f
 	if info.GetContractVersion() != ontologyagent.ContractVersion {
 		return nil, status.Errorf(codes.FailedPrecondition, "the title writer speaks contract %s, not %s", info.GetContractVersion(), ontologyagent.ContractVersion)
 	}
-	resolved, err := r.ai.ResolveServed(ctx, req.GetWorkspaceId(), info.GetProviders())
-	if err != nil {
+	var resolved ai.Resolved
+	if lat, ok := ai.OnLattice(r.cfg); ok {
+		resolved = lat
+	} else if resolved, err = r.ai.ResolveServed(ctx, req.GetWorkspaceId(), info.GetProviders()); err != nil {
 		return nil, status.Error(codes.FailedPrecondition, ai.ResolveFailure(err).Logged(ctx, err).Message)
 	}
 	body, err := json.Marshal(ontologyagent.TitleRequest{RequestID: req.GetGenerationId(), Goal: req.GetGoal(), Models: resolved.Title()})

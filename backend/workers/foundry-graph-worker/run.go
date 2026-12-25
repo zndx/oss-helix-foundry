@@ -1716,8 +1716,10 @@ func (r *runner) move(ctx context.Context, job *model.FoundryGraphJob, binding g
 	if err != nil {
 		return false, err
 	}
-	resolved, err := r.ai.ResolveServed(ctx, job.WorkspaceID, providers)
-	if err != nil {
+	var resolved ai.Resolved
+	if lat, ok := ai.OnLattice(r.cfg); ok {
+		resolved = lat
+	} else if resolved, err = r.ai.ResolveServed(ctx, job.WorkspaceID, providers); err != nil {
 		c := ai.ResolveFailure(err).Logged(ctx, err)
 		return false, &failure{Message: c.Message, Permanent: c.Permanent, Err: err}
 	}
@@ -2014,8 +2016,10 @@ func (r *runner) send(ctx context.Context, job *model.FoundryGraphJob, def ontol
 	if err != nil {
 		return false, err
 	}
-	resolved, err := r.ai.ResolveServed(ctx, job.WorkspaceID, providers)
-	if err != nil {
+	var resolved ai.Resolved
+	if lat, ok := ai.OnLattice(r.cfg); ok {
+		resolved = lat
+	} else if resolved, err = r.ai.ResolveServed(ctx, job.WorkspaceID, providers); err != nil {
 		c := ai.ResolveFailure(err).Logged(ctx, err)
 		return false, &failure{Message: c.Message, Permanent: c.Permanent, Err: err}
 	}

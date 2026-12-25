@@ -150,8 +150,12 @@ func (r *runner) run(ctx context.Context, q *model.FoundryQuestion, lost func())
 	if info.GetContractVersion() != ontologyagent.ContractVersion {
 		return a, permanent(fmt.Sprintf("the ontology agent speaks contract %s, not %s", info.GetContractVersion(), ontologyagent.ContractVersion), nil)
 	}
-	resolved, err := r.ai.ResolveServed(ctx, q.WorkspaceID, info.GetProviders())
-	if err != nil {
+	// The local engine is the model. It calls thinking itself, so a workspace
+	// with no provider still asks.
+	var resolved ai.Resolved
+	if lat, ok := ai.OnLattice(r.cfg); ok {
+		resolved = lat
+	} else if resolved, err = r.ai.ResolveServed(ctx, q.WorkspaceID, info.GetProviders()); err != nil {
 		c := ai.ResolveFailure(err).Logged(ctx, err)
 		return a, &failure{Message: c.Message, Permanent: c.Permanent, Err: err}
 	}

@@ -136,6 +136,7 @@ func New(d Deps) (*Task, error) {
 		return nil, fmt.Errorf("foundry-ask-worker: %w", err)
 	}
 	workerID := id.NewWorkerID()
+	lattice, onLattice := ai.OnLattice(d.Cfg)
 	probe := d.Cfg.Foundry.AI.Probe
 	var checkTools func(context.Context, ai.Resolved) (ai.AssistantCheck, error)
 	if d.Cfg.Foundry.Agent.Enabled {
@@ -153,6 +154,7 @@ func New(d Deps) (*Task, error) {
 		probeEvery: probe.PollInterval,
 		assessor: &assessor{
 			db: d.DB, agent: agent, ai: resolver, cfg: d.Cfg.Foundry.Workflows.Assess, owner: workerID, now: time.Now,
+			onLattice: onLattice, lattice: lattice,
 			month: func(now time.Time) time.Time { return d.Cfg.Foundry.Graph.MonthBudget(now).Since },
 		},
 	}, nil

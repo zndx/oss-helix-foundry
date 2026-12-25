@@ -61,7 +61,10 @@ type assessor struct {
 	db    assessStore
 	agent assessAgent
 	ai    resolver
-	cfg   config.WorkflowAssessConfig
+	// onLattice uses lattice as the model. The engine calls thinking itself.
+	onLattice bool
+	lattice   ai.Resolved
+	cfg       config.WorkflowAssessConfig
 	// month is the start of the month a moment is in, as budgets count it.
 	month func(time.Time) time.Time
 	owner string
@@ -160,13 +163,17 @@ func (a *assessor) attempt(ctx context.Context, claimed *model.FoundryWorkflowAs
 		return a.waitForAgent(fmt.Sprintf("the ontology agent speaks contract %s, not %s; Helix will retry",
 			info.GetContractVersion(), ontologyagent.ContractVersion))
 	}
-	resolved, err := a.ai.ResolveServed(ctx, claimed.WorkspaceID, info.GetProviders())
-	if err != nil {
-		c := ai.ResolveFailure(err).Logged(ctx, err)
-		if c.Permanent {
-			return model.FoundryWorkflowAssessmentOutcome{Status: model.FoundryWorkflowAssessmentFailed, Error: c.Message}
+	resolved := a.lattice
+	if !a.onLattice {
+		var err error
+		resolved, err = a.ai.ResolveServed(ctx, claimed.WorkspaceID, info.GetProviders())
+		if err != nil {
+			c := ai.ResolveFailure(err).Logged(ctx, err)
+			if c.Permanent {
+				return model.FoundryWorkflowAssessmentOutcome{Status: model.FoundryWorkflowAssessmentFailed, Error: c.Message}
+			}
+			return a.retry(claimed, 0, c.Message)
 		}
-		return a.retry(claimed, 0, c.Message)
 	}
 	m := resolved.Ask()
 	request.Models = ontologyagent.AssessModels{Endpoint: m.Endpoint, Assess: m.Ask}
