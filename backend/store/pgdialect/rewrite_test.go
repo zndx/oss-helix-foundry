@@ -124,6 +124,10 @@ func TestRewrite(t *testing.T) {
 			`(clock_timestamp())::date`,
 		},
 		{
+			`SELECT DATE_FORMAT(r.created_at, '%Y-%m-%d %H') AS hour, FLOOR(MINUTE(r.created_at) / 15) AS quarter FROM foundry_automation_runs r WHERE r.created_at>=? GROUP BY hour, quarter`,
+			`SELECT to_char((r.created_at) AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24') AS hour, FLOOR(EXTRACT(MINUTE FROM (r.created_at) AT TIME ZONE 'UTC') / 15) AS quarter FROM foundry_automation_runs r WHERE r.created_at>=$1 GROUP BY hour, quarter`,
+		},
+		{
 			`SELECT claimed_by <=> ? AND due_at > NOW(6)`,
 			`SELECT (claimed_by) IS NOT DISTINCT FROM ($1) AND due_at > clock_timestamp()`,
 		},

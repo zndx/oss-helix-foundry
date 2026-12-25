@@ -585,7 +585,7 @@ func (p *parser) ident() {
 func knownCall(word string) bool {
 	switch strings.ToLower(word) {
 	case "now", "utc_timestamp", "ifnull", "if", "json_extract", "json_unquote",
-		"json_quote", "json_remove", "cast", "unhex", "date", "conv":
+		"json_quote", "json_remove", "cast", "unhex", "date", "date_format", "minute", "conv":
 		return true
 	default:
 		return false
@@ -649,6 +649,10 @@ func (p *parser) call(name string) {
 		p.b.WriteByte('(')
 		p.writeFragment(args[0])
 		p.b.WriteString(")::date")
+	case "date_format":
+		p.dateFormat(body)
+	case "minute":
+		p.minute(body)
 	case "conv":
 		p.conv(body)
 	default:
@@ -762,6 +766,75 @@ func (p *parser) cast(body string) {
 // bytes of SHA-256(expr) as an unsigned integer, which is how a re-check
 // sample is chosen. CHAR(n) inside expr is a character, not a type.
 // Any other CONV is left as written.
+// dateFormat rewrites DATE_FORMAT(expr, '%Y-%m-%d %H') to UTC wall time.
+// The store reads that string as an hour in UTC. An unknown pattern is
+// left as written.
+func (p *parser) dateFormat(body string) {
+	args := splitArgs(body)
+	if len(args) != 2 {
+		p.writeRawCall("date_format", body)
+		return
+	}
+	format, ok := mysqlDateFormat(args[1])
+	if !ok {
+		p.writeRawCall("date_format", body)
+		return
+	}
+	p.b.WriteString("to_char((")
+	p.writeFragment(args[0])
+	p.b.WriteString(") AT TIME ZONE 'UTC', '" + format + "')")
+}
+
+func mysqlDateFormat(lit string) (string, bool) {
+	lit = strings.TrimSpace(lit)
+	if len(lit) < 2 || lit[0] != '\'' || lit[len(lit)-1] != '\'' {
+		return "", false
+	}
+	raw := lit[1 : len(lit)-1]
+	var b strings.Builder
+	for i := 0; i < len(raw); i++ {
+		if raw[i] != '%' {
+			if raw[i] == '\'' {
+				return "", false
+			}
+			b.WriteByte(raw[i])
+			continue
+		}
+		if i+1 >= len(raw) {
+			return "", false
+		}
+		i++
+		switch raw[i] {
+		case 'Y':
+			b.WriteString("YYYY")
+		case 'm':
+			b.WriteString("MM")
+		case 'd':
+			b.WriteString("DD")
+		case 'H':
+			b.WriteString("HH24")
+		case '%':
+			b.WriteByte('%')
+		default:
+			return "", false
+		}
+	}
+	return b.String(), true
+}
+
+// minute is MINUTE(expr), 0 to 59 of the UTC clock. FLOOR of it is the
+// quarter hour the run stats group by.
+func (p *parser) minute(body string) {
+	args := splitArgs(body)
+	if len(args) != 1 {
+		p.writeRawCall("minute", body)
+		return
+	}
+	p.b.WriteString("EXTRACT(MINUTE FROM (")
+	p.writeFragment(args[0])
+	p.b.WriteString(") AT TIME ZONE 'UTC')")
+}
+
 func (p *parser) conv(body string) {
 	args := splitArgs(body)
 	if len(args) != 3 || strings.TrimSpace(args[1]) != "16" || strings.TrimSpace(args[2]) != "10" {
