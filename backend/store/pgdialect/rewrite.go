@@ -18,11 +18,13 @@
 // rejects it.
 //
 // Not rewritten, so a statement that uses one fails on Postgres: FIELD,
-// JSON_OBJECT, JSON_CONTAINS, CONV, GROUP_CONCAT, and LIMIT offset, count.
+// JSON_OBJECT, JSON_CONTAINS, GROUP_CONCAT, a CONV that is not the first
+// eight hex digits of a SHA-256, and LIMIT offset, count.
 package pgdialect
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 	"unicode"
 )
@@ -583,7 +585,7 @@ func (p *parser) ident() {
 func knownCall(word string) bool {
 	switch strings.ToLower(word) {
 	case "now", "utc_timestamp", "ifnull", "if", "json_extract", "json_unquote",
-		"json_quote", "json_remove", "cast", "unhex", "date":
+		"json_quote", "json_remove", "cast", "unhex", "date", "conv":
 		return true
 	default:
 		return false
@@ -647,6 +649,8 @@ func (p *parser) call(name string) {
 		p.b.WriteByte('(')
 		p.writeFragment(args[0])
 		p.b.WriteString(")::date")
+	case "conv":
+		p.conv(body)
 	default:
 		p.writeRawCall(name, body)
 	}
@@ -752,6 +756,76 @@ func (p *parser) cast(body string) {
 	p.b.WriteString("CAST(")
 	p.writeFragment(expr)
 	p.b.WriteString(" AS " + mapped + ")")
+}
+
+// conv rewrites CONV(LEFT(SHA2(expr, 256), 8), 16, 10): the first four
+// bytes of SHA-256(expr) as an unsigned integer, which is how a re-check
+// sample is chosen. CHAR(n) inside expr is a character, not a type.
+// Any other CONV is left as written.
+func (p *parser) conv(body string) {
+	args := splitArgs(body)
+	if len(args) != 3 || strings.TrimSpace(args[1]) != "16" || strings.TrimSpace(args[2]) != "10" {
+		p.writeRawCall("conv", body)
+		return
+	}
+	hashed, ok := leftHexOf(args[0])
+	if !ok {
+		p.writeRawCall("conv", body)
+		return
+	}
+	expr, ok := sha256Of(hashed)
+	if !ok {
+		p.writeRawCall("conv", body)
+		return
+	}
+	p.b.WriteString("(SELECT (get_byte(h, 0)::bigint << 24) + (get_byte(h, 1)::bigint << 16) + (get_byte(h, 2)::bigint << 8) + get_byte(h, 3)::bigint FROM (SELECT digest(convert_to((")
+	p.writeFragment(rewriteCharCalls(expr))
+	p.b.WriteString("), 'UTF8'), 'sha256') AS h) foundry_hash)")
+}
+
+// rewriteCharCalls turns CHAR(n) used as a character into chr(n). A column
+// type such as CHAR(26) is not a call this walks: the caller passes one
+// expression, and a type name there is still only rewritten when the
+// parentheses hold a single integer.
+func rewriteCharCalls(s string) string {
+	var b strings.Builder
+	i := 0
+	for i < len(s) {
+		if next, ok := skipSQLString(s, i); ok {
+			b.WriteString(s[i:next])
+			i = next
+			continue
+		}
+		if _, next, ok := keywordAt(s, i, "char"); ok {
+			j := skipSpace(s, next)
+			if j < len(s) && s[j] == '(' {
+				if end := matchParen(s, j); end >= 0 {
+					inner := strings.TrimSpace(s[j+1 : end])
+					n, err := strconv.Atoi(inner)
+					if err == nil && n >= 0 && n <= 0x10FFFF {
+						fmt.Fprintf(&b, "chr(%d)", n)
+						i = end + 1
+						continue
+					}
+				}
+			}
+		}
+		b.WriteByte(s[i])
+		i++
+	}
+	return b.String()
+}
+
+func leftHexOf(expr string) (string, bool) {
+	body, ok := called(expr, "left")
+	if !ok {
+		return "", false
+	}
+	args := splitArgs(body)
+	if len(args) != 2 || strings.TrimSpace(args[1]) != "8" {
+		return "", false
+	}
+	return strings.TrimSpace(args[0]), true
 }
 
 func (p *parser) unhex(body string) {

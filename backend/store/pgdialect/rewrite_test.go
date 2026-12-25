@@ -68,6 +68,14 @@ func TestRewrite(t *testing.T) {
 			`decode(md5(coalesce(($1)::text, '') || E'\x1f' || coalesce(($2)::text, '')), 'hex')`,
 		},
 		{
+			`CONV(LEFT(SHA2(CONCAT('recheck', CHAR(31), d.id), 256), 8), 16, 10) < 214748365 AND id=?`,
+			`(SELECT (get_byte(h, 0)::bigint << 24) + (get_byte(h, 1)::bigint << 16) + (get_byte(h, 2)::bigint << 8) + get_byte(h, 3)::bigint FROM (SELECT digest(convert_to((CONCAT('recheck', chr(31), d.id)), 'UTF8'), 'sha256') AS h) foundry_hash) < 214748365 AND id=$1`,
+		},
+		{
+			`id CHAR(26) NOT NULL`,
+			`id CHAR(26) NOT NULL`,
+		},
+		{
 			`due_at <= NOW(6) ORDER BY due_at LIMIT ? FOR UPDATE SKIP LOCKED`,
 			`due_at <= clock_timestamp() ORDER BY due_at LIMIT $1 FOR UPDATE SKIP LOCKED`,
 		},
