@@ -47,7 +47,128 @@ func Rewrite(query string) string {
 	q = rewriteNullSafe(q)
 	q = rewriteDeleteOrdered(q)
 	q = rewriteUpdateJoin(q)
+	q = rewriteBooleanSums(q)
 	return (&parser{s: q}).run()
+}
+
+// rewriteBooleanSums turns MySQL's SUM of a condition into a number.
+// Postgres has no sum(boolean). SUM(usd_micros) and SUM(CASE ...) stay.
+func rewriteBooleanSums(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	i := 0
+	for i < len(s) {
+		if advance, ok := copyLiteral(&b, s, i); ok {
+			i = advance
+			continue
+		}
+		if _, next, ok := keywordAt(s, i, "sum"); ok {
+			j := skipSpace(s, next)
+			if j < len(s) && s[j] == '(' {
+				if end := matchParen(s, j); end >= 0 {
+					inner := rewriteBooleanSums(s[j+1 : end])
+					if booleanSum(inner) {
+						b.WriteString("SUM(CASE WHEN ")
+						b.WriteString(inner)
+						b.WriteString(" THEN 1 ELSE 0 END)")
+						i = end + 1
+						continue
+					}
+					b.WriteString("SUM(")
+					b.WriteString(inner)
+					b.WriteByte(')')
+					i = end + 1
+					continue
+				}
+			}
+		}
+		b.WriteByte(s[i])
+		i++
+	}
+	return b.String()
+}
+
+func booleanSum(inner string) bool {
+	trimmed := strings.TrimSpace(inner)
+	if trimmed == "" {
+		return false
+	}
+	upper := strings.ToUpper(trimmed)
+	if strings.HasPrefix(upper, "CASE") || strings.HasPrefix(upper, "IF(") || strings.HasPrefix(upper, "IF ") {
+		return false
+	}
+	if trimmed[0] == '(' {
+		if end := matchParen(trimmed, 0); end == len(trimmed)-1 {
+			return booleanSum(trimmed[1:end])
+		}
+	}
+	return hasBooleanOp(trimmed)
+}
+
+func hasBooleanOp(s string) bool {
+	depth := 0
+	for i := 0; i < len(s); {
+		if next, ok := skipSQLString(s, i); ok {
+			i = next
+			continue
+		}
+		switch s[i] {
+		case '(':
+			depth++
+			i++
+			continue
+		case ')':
+			if depth > 0 {
+				depth--
+			}
+			i++
+			continue
+		}
+		if depth == 0 && booleanOpAt(s, i) {
+			return true
+		}
+		i++
+	}
+	return false
+}
+
+func booleanOpAt(s string, i int) bool {
+	switch s[i] {
+	case '=', '<', '>', '!':
+		return true
+	}
+	for _, word := range []string{"is", "in", "like", "and", "or", "not", "between", "regexp", "rlike"} {
+		if _, _, ok := keywordAt(s, i, word); ok {
+			return true
+		}
+	}
+	return false
+}
+
+func skipSQLString(s string, i int) (int, bool) {
+	if i >= len(s) {
+		return i, false
+	}
+	q := s[i]
+	if q != '\'' && q != '"' && q != '`' {
+		return i, false
+	}
+	i++
+	for i < len(s) {
+		if s[i] == '\\' && q != '`' && i+1 < len(s) {
+			i += 2
+			continue
+		}
+		if s[i] == q {
+			if q == '\'' && i+1 < len(s) && s[i+1] == '\'' {
+				i += 2
+				continue
+			}
+			return i + 1, true
+		}
+		i++
+	}
+	return len(s), true
 }
 
 // InsertSpec is the table and column list of the statement's INSERT, when

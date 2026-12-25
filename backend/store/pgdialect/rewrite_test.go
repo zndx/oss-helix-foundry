@@ -20,6 +20,14 @@ func TestRewrite(t *testing.T) {
 			"SELECT COALESCE(MAX(version), 0) + 1 FROM (SELECT * FROM foundry_ontology_versions\nWHERE ontology_id=$1 FOR UPDATE) AS foundry_locked",
 		},
 		{
+			`SELECT COALESCE(SUM(e.status='extracted'), 0), COALESCE(SUM(e.document_id IS NULL), 0), COALESCE(SUM(e.facts), 0)`,
+			`SELECT COALESCE(SUM(CASE WHEN e.status='extracted' THEN 1 ELSE 0 END), 0), COALESCE(SUM(CASE WHEN e.document_id IS NULL THEN 1 ELSE 0 END), 0), COALESCE(SUM(e.facts), 0)`,
+		},
+		{
+			`SELECT COALESCE(SUM(CASE WHEN charged_at >= ? THEN usd_micros END), 0)`,
+			`SELECT COALESCE(SUM(CASE WHEN charged_at >= $1 THEN usd_micros END), 0)`,
+		},
+		{
 			"INSERT INTO users (id, email, display_name) VALUES (?, ?, ?)\nON DUPLICATE KEY UPDATE id = id",
 			"INSERT INTO users (id, email, display_name) VALUES ($1, $2, $3)\nON CONFLICT DO NOTHING",
 		},
