@@ -32,6 +32,10 @@ func TestRewrite(t *testing.T) {
 			`INSERT INTO spend (id, usd) VALUES ($1, $2) ON CONFLICT DO UPDATE SET usd=usd+EXCLUDED.usd`,
 		},
 		{
+			`INSERT INTO connector_tables (id, reconciled_at) VALUES (?, ?) ON DUPLICATE KEY UPDATE reconciled_at=COALESCE(VALUES(reconciled_at), connector_tables.reconciled_at)`,
+			`INSERT INTO connector_tables (id, reconciled_at) VALUES ($1, $2) ON CONFLICT DO UPDATE SET reconciled_at=COALESCE(EXCLUDED.reconciled_at, connector_tables.reconciled_at)`,
+		},
+		{
 			`SELECT JSON_EXTRACT(g.input, '$.revise') IS NOT NULL`,
 			`SELECT (g.input)#>'{revise}' IS NOT NULL`,
 		},
