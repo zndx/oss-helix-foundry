@@ -5,6 +5,8 @@ import json
 from foundry_engine.drafts import (
     CONTRACT,
     DRAFT_MAX_TOKENS,
+    PROMPT_RESERVE_TOKENS,
+    THINKING_CONTEXT_TOKENS,
     THINKING_MAX_TOKENS,
     FoundryAgentServicer,
     _complete_timeout,
@@ -18,9 +20,11 @@ class Ctx:
         raise AssertionError(details)
 
 
-def test_thinking_keeps_a_healthy_token_budget():
-    assert THINKING_MAX_TOKENS == 16384
-    assert DRAFT_MAX_TOKENS == 32768
+def test_thinking_uses_the_model_window():
+    assert THINKING_CONTEXT_TOKENS == 262144
+    assert PROMPT_RESERVE_TOKENS == 32768
+    assert THINKING_MAX_TOKENS == 229376
+    assert DRAFT_MAX_TOKENS == THINKING_MAX_TOKENS
     assert _complete_timeout(DRAFT_MAX_TOKENS) >= 600
 
 

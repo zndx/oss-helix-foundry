@@ -22,12 +22,15 @@ from foundry_engine.generated.zndx.engine.v1 import engine_pb2_grpc as zpb_grpc
 
 log = logging.getLogger("foundry.engine")
 
-# Ceilings for the thinking lane, the same numbers Gaius uses. max_tokens
-# counts the reasoning trace and the answer. A tight cap stops the trace
-# before any answer text exists. The ceiling is not a spend: the model
-# stops when it is done.
-THINKING_MAX_TOKENS = 16384
-DRAFT_MAX_TOKENS = 32768
+# Qwen/Qwen3.8-27B as this machine serves it: vLLM --max-model-len 262144
+# (agents.conf thinking.resources.context-length). max_tokens counts the
+# reasoning trace and the answer, and the prompt shares the same window.
+# 32768 tokens stay for the prompt. The rest is the generation ceiling.
+# The model stops when it is done, so the ceiling is not a spend.
+THINKING_CONTEXT_TOKENS = 262144
+PROMPT_RESERVE_TOKENS = 32768
+THINKING_MAX_TOKENS = THINKING_CONTEXT_TOKENS - PROMPT_RESERVE_TOKENS
+DRAFT_MAX_TOKENS = THINKING_MAX_TOKENS
 
 
 def _complete_timeout(max_tokens: int) -> float:
