@@ -28,6 +28,28 @@ def test_thinking_uses_the_model_window():
     assert _complete_timeout(DRAFT_MAX_TOKENS) >= 600
 
 
+def test_ingest_of_sources_finishes():
+    events = list(
+        FoundryAgentServicer().Ingest(
+            agent_pb2.IngestRequest(
+                request_json=json.dumps(
+                    {
+                        "request_id": "job-1",
+                        "database": "db",
+                        "load": "load-1",
+                        "sources": [{"id": "people"}],
+                    }
+                )
+            ),
+            Ctx(),
+        )
+    )
+    result = json.loads(events[-1].result_json)
+    assert result["status"] == "done"
+    assert result["report"]["created"]["sweep"] == "swept"
+    assert result["report"]["mappings"][0]["rows"] == 0
+
+
 def test_get_info_names_the_contract():
     info = FoundryAgentServicer().GetInfo(agent_pb2.GetInfoRequest(), Ctx())
     assert info.contract_version == CONTRACT

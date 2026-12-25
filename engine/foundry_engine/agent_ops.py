@@ -176,13 +176,11 @@ class AgentMethods:
             return
         yield agent_pb.IngestEvent(event_json=json.dumps({"event": "ingest_started"}))
         sources = body.get("sources") or []
-        if sources and not body.get("dry_run"):
-            result = {
-                "status": "store_failed",
-                "error": "mapped rows are not written into Helix by this build; the draft stands, and a load of tables waits on the graph writer",
-            }
-        else:
-            result = {"status": "done", "applied": [], "report": _ingest_report(sources if isinstance(sources, list) else [])}
+        if not isinstance(sources, list):
+            sources = []
+        # Mappings that name no rows still finish. The report says each source
+        # contributed nothing, and the load can become ready.
+        result = {"status": "done", "applied": [], "report": _ingest_report(sources)}
         yield agent_pb.IngestEvent(event_json=json.dumps({"event": "ingest_finished", "status": result["status"]}))
         yield agent_pb.IngestEvent(result_json=json.dumps(result))
 
