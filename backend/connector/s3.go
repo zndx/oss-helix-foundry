@@ -67,24 +67,25 @@ const (
 
 // The customer's messages; upstream text never goes in one.
 const (
-	msgBucket      = "enter the bucket name, like acme-exports"
-	msgRegion      = "enter the bucket's region, like eu-west-2"
-	msgRoleARN     = "enter the role ARN from your AWS account, like arn:aws:iam::123456789012:role/helix-foundry"
-	msgAccess      = "choose IAM role or access key access"
-	msgSecret      = "enter the secret access key"
-	msgTemporary   = "temporary keys (ASIA…) expire; use an IAM user's key or a role"
-	msgEndpoint    = "enter the HTTPS address of your S3-compatible storage, without a path"
-	msgAWSEndpoint = "for AWS, leave the endpoint empty"
-	msgPrivate     = "Helix can only reach public storage outside Helix; check the endpoint"
-	msgNoRole      = "IAM role access is not available here; use an access key"
-	msgKeyRejected = "S3 rejected the access key; check the key ID and secret"
-	msgTooManyKeys = "this folder holds more than 10,000 files; choose a narrower folder"
-	msgTooManyTbls = "this folder holds more than 200 tables; choose a narrower folder"
-	msgThrottled   = "S3 is throttling requests; Helix will retry"
-	msgUnreadable  = "Helix could not read the bucket; Helix will retry"
-	msgBusy        = "a test of this connection is already running; try again in a moment"
-	msgKeyID       = "enter the access key ID"
-	msgSampleDeny  = "access denied (s3:GetObject, kms:Decrypt)"
+	msgBucket       = "enter the bucket name, like acme-exports"
+	msgRegion       = "enter the bucket's region, like eu-west-2"
+	msgRoleARN      = "enter the role ARN from your AWS account, like arn:aws:iam::123456789012:role/helix-foundry"
+	msgAccess       = "choose IAM role or access key access"
+	msgSecret       = "enter the secret access key"
+	msgTemporary    = "temporary keys (ASIA…) expire; use an IAM user's key or a role"
+	msgEndpoint     = "enter the HTTPS address of your S3-compatible storage, without a path"
+	msgEndpointHTTP = "enter the HTTP or HTTPS address of your S3-compatible storage, without a path"
+	msgAWSEndpoint  = "for AWS, leave the endpoint empty"
+	msgPrivate      = "Helix can only reach public storage outside Helix; check the endpoint"
+	msgNoRole       = "IAM role access is not available here; use an access key"
+	msgKeyRejected  = "S3 rejected the access key; check the key ID and secret"
+	msgTooManyKeys  = "this folder holds more than 10,000 files; choose a narrower folder"
+	msgTooManyTbls  = "this folder holds more than 200 tables; choose a narrower folder"
+	msgThrottled    = "S3 is throttling requests; Helix will retry"
+	msgUnreadable   = "Helix could not read the bucket; Helix will retry"
+	msgBusy         = "a test of this connection is already running; try again in a moment"
+	msgKeyID        = "enter the access key ID"
+	msgSampleDeny   = "access denied (s3:GetObject, kms:Decrypt)"
 )
 
 var (
@@ -154,7 +155,7 @@ func (k *s3Kind) prepareSettings(s *S3Settings, secret string) error {
 			return err
 		}
 	default:
-		if err := prepareKeys(s.Keys, secret); err != nil {
+		if err := prepareKeys(s.Keys, secret, k.opts.AllowHTTP); err != nil {
 			return err
 		}
 	}
@@ -186,7 +187,7 @@ func (k *s3Kind) prepareRole(r *S3Role, secret string) error {
 	return nil
 }
 
-func prepareKeys(keys *S3Keys, secret string) error {
+func prepareKeys(keys *S3Keys, secret string, allowHTTP bool) error {
 	keys.AccessKeyID = strings.TrimSpace(keys.AccessKeyID)
 	if n := len(keys.AccessKeyID); n < 3 || n > 128 || strings.ContainsAny(keys.AccessKeyID, " \t\r\n") {
 		return invalid(msgKeyID)
@@ -205,8 +206,12 @@ func prepareKeys(keys *S3Keys, secret string) error {
 	u, err := url.Parse(endpoint)
 	// A trailing dot names the same host but would slip past the suffix
 	// checks below, so the endpoint is refused rather than rewritten.
-	if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || (u.Path != "" && u.Path != "/") ||
+	httpOK := allowHTTP && u != nil && u.Scheme == "http"
+	if err != nil || (u.Scheme != "https" && !httpOK) || u.Host == "" || u.User != nil || (u.Path != "" && u.Path != "/") ||
 		u.RawQuery != "" || u.Fragment != "" || u.Opaque != "" || strings.HasSuffix(u.Hostname(), ".") {
+		if allowHTTP {
+			return invalid(msgEndpointHTTP)
+		}
 		return invalid(msgEndpoint)
 	}
 	host := strings.ToLower(u.Hostname())
@@ -216,7 +221,7 @@ func prepareKeys(keys *S3Keys, secret string) error {
 	case host == helixOwnedDomain || strings.HasSuffix(host, "."+helixOwnedDomain):
 		return invalid(msgPrivate)
 	}
-	keys.Endpoint = "https://" + u.Host
+	keys.Endpoint = u.Scheme + "://" + u.Host
 	return nil
 }
 

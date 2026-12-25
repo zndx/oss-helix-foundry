@@ -131,6 +131,27 @@ func TestS3Prepare(t *testing.T) {
 			t.Fatalf("setup = %s %s %v", principal, external, ok)
 		}
 	})
+	t.Run("http endpoint on a local install", func(t *testing.T) {
+		local := newS3Harness(t, func(o *S3Options) { o.AllowHTTP = true })
+		raw, err := local.kind.Prepare(Source{
+			Settings: []byte(`{"bucket":"gaius-kb","keys":{"access_key_id":"rustfsadmin","endpoint":"http://127.0.0.1:9010"}}`),
+			Secret:   "secret",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		const want = `{"bucket":"gaius-kb","prefix":"","keys":{"access_key_id":"rustfsadmin","endpoint":"http://127.0.0.1:9010"}}`
+		if string(raw) != want {
+			t.Fatalf("settings = %s, want %s", raw, want)
+		}
+		_, err = local.kind.Prepare(Source{
+			Settings: []byte(`{"bucket":"gaius-kb","keys":{"access_key_id":"rustfsadmin","endpoint":"http://127.0.0.1:9010/bucket"}}`),
+			Secret:   "secret",
+		})
+		if got := invalidMessage(t, err); got != msgEndpointHTTP {
+			t.Fatalf("message = %q, want %q", got, msgEndpointHTTP)
+		}
+	})
 }
 
 // putE2E fills the bucket with the verification's layout under e2e/.

@@ -1957,6 +1957,9 @@ type ConnectorsConfig struct {
 	// AllowPrivateHosts lets database connectors dial loopback and private
 	// addresses. Local installs only: hosted, it would open the host's own network to customers.
 	AllowPrivateHosts bool `koanf:"allow_private_hosts"`
+	// AllowHTTPEndpoints lets an S3-compatible endpoint be http, for a
+	// store on this machine such as RustFS. Local installs only.
+	AllowHTTPEndpoints bool `koanf:"allow_http_endpoints"`
 	// S3RoleARN is the foundry-connector role customers' S3 roles trust; the
 	// backend and sync worker chain through it. Empty turns IAM role access
 	// off, leaving access keys.
@@ -2236,6 +2239,8 @@ func (c *Config) Validate(roles Roles) error {
 		if err := c.validateLocal(); err != nil {
 			return err
 		}
+	} else if c.Foundry.Connectors.AllowHTTPEndpoints {
+		return fmt.Errorf("foundry.connectors.allow_http_endpoints is for local mode only")
 	}
 	if err := c.validateRoles(roles); err != nil {
 		return err

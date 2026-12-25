@@ -1,5 +1,6 @@
 import { useId } from "react";
 import { Copy, KeyRound, ShieldCheck } from "lucide-react";
+import { LOCAL } from "../../../shared/deployment";
 import type { ConnectorTable, S3ConnectorSetup } from "../../../shared/wfe";
 import { Button, cx, plural } from "../../kit";
 import { useWorkspace } from "../../ui";
@@ -268,7 +269,11 @@ export function S3Fields({
                 type="url"
                 autoComplete="off"
                 spellCheck={false}
-                placeholder="https://<account>.r2.cloudflarestorage.com"
+                placeholder={
+                  LOCAL
+                    ? "http://127.0.0.1:9010"
+                    : "https://<account>.r2.cloudflarestorage.com"
+                }
                 value={form.endpoint}
                 onChange={(e) => onChange({ endpoint: e.target.value })}
               />

@@ -46,6 +46,10 @@ type S3Options struct {
 	Reserved []string
 	// TempDir holds a sync's downloads; empty is the system temp dir.
 	TempDir string
+	// AllowHTTP accepts an http endpoint. A local install sets it so
+	// RustFS on this machine can be a source. Hosted installs leave it
+	// off: a customer's bucket is reached over HTTPS.
+	AllowHTTP bool
 }
 
 // NewS3Options reads the s3 kind's options from config; base is the
@@ -59,6 +63,7 @@ func NewS3Options(cfg *config.Config, base aws.Config) S3Options {
 		Base: base, RoleARN: cfg.Foundry.Connectors.S3RoleARN, Reserved: reserved,
 		MaxSourceBytes: cfg.Foundry.Sync.MaxSourceBytes, MaxConnectorBytes: cfg.Foundry.Sync.MaxConnectorBytes,
 		MaxTableBytes: cfg.Foundry.Sync.MaxTableBytes,
+		AllowHTTP:     cfg.Foundry.Connectors.AllowHTTPEndpoints,
 	}
 }
 

@@ -78,6 +78,8 @@ foundry:
     current_key_id: "local"
     # Connectors reach databases on this machine and its network.
     allow_private_hosts: true
+    # RustFS on this machine answers over http. Hosted installs leave this off.
+    allow_http_endpoints: true
   sync:
     http: { listen: "127.0.0.1:8097" }
     data_bucket: "foundry-data"
