@@ -327,6 +327,7 @@ class Helix:
         source_id: int,
         target_id: int,
         fact_key: str,
+        extra: list | None = None,
     ) -> None:
         self.query(
             tenant_id,
@@ -354,6 +355,7 @@ class Helix:
                                                 _prop("foundry_load", load_id, "string"),
                                                 _prop("fact_key", fact_key, "string"),
                                                 _prop("provenance", "stated", "string"),
+                                                *(extra or []),
                                             ],
                                         }
                                     },
