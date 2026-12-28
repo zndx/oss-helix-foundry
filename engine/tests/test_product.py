@@ -197,6 +197,31 @@ def test_startup_copies_the_directory_id():
     assert book.get("vista").id == "ws_vista"
 
 
+def test_trace_search_stays_on_the_engine_and_refuses_other_projects(monkeypatch):
+    seen = {}
+
+    def fake_search(helix, query, *, project="gaius"):
+        seen["query"] = query
+        seen["project"] = project
+        return [{"tx_id": "tx-1", "text": "A pattern thought", "thought_type": "pattern", "project": "gaius"}]
+
+    monkeypatch.setattr("foundry_engine.trace_load.search_traces", fake_search)
+    servicer = FoundryProductServicer()
+    answer = servicer.ReadGraph(
+        fpb.ReadGraphRequest(body_json='{"op":"search_traces","query":"pattern thought"}'),
+        MetaCtx((("x-signals-project", "gaius"),)),
+    )
+    body = json.loads(answer.body_json)
+    assert body["hits"][0]["tx_id"] == "tx-1"
+    assert seen == {"query": "pattern thought", "project": "gaius"}
+    with pytest.raises(Abort) as caught:
+        servicer.ReadGraph(
+            fpb.ReadGraphRequest(body_json='{"op":"search_traces","query":"pattern"}'),
+            MetaCtx((("x-signals-project", "signals"),)),
+        )
+    assert caught.value.code == grpc.StatusCode.PERMISSION_DENIED
+
+
 def test_graph_without_the_api_refuses():
     servicer = FoundryProductServicer()
     with pytest.raises(Abort) as caught:

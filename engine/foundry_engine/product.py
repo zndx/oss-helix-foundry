@@ -204,6 +204,19 @@ def _name(value: str, context) -> str:
     return name
 
 
+def _json_object(value: str, context) -> dict:
+    text = (value or "").strip()
+    if not text:
+        return {}
+    try:
+        parsed = json.loads(text)
+    except json.JSONDecodeError:
+        context.abort(grpc.StatusCode.INVALID_ARGUMENT, "body_json is not JSON")
+    if not isinstance(parsed, dict):
+        return {}
+    return parsed
+
+
 def _json_body(value: str, context) -> bytes:
     text = (value or "").strip()
     if not text:
@@ -321,6 +334,22 @@ class FoundryProductServicer(fpb_grpc.FoundryServicer):
 
     def ReadGraph(self, request, context):
         row = self._active((request.workspace_slug or "").strip() or HOME_SLUG, context)
+        parsed = _json_object(request.body_json, context)
+        if parsed.get("op") == "search_traces":
+            project = _project(context)
+            if project != "gaius":
+                context.abort(
+                    grpc.StatusCode.PERMISSION_DENIED,
+                    "trace search is limited to project gaius",
+                )
+            from foundry_engine.cdc import Helix
+            from foundry_engine.trace_load import search_traces
+
+            try:
+                hits = search_traces(Helix(), str(parsed.get("query") or ""), project="gaius")
+            except Exception as exc:
+                context.abort(grpc.StatusCode.UNAVAILABLE, f"#QS.00000009.HELIXDOWN {exc}")
+            return fpb.GraphResponse(body_json=json.dumps({"hits": hits}))
         ontology = (request.ontology_id or "").strip()
         load = (request.load_id or "").strip()
         if not ontology or not load:
