@@ -2,6 +2,7 @@ package llm
 
 import (
 	"context"
+	"encoding/json"
 	"net"
 	"testing"
 
@@ -95,5 +96,42 @@ func TestOIPStreamReadsTheSameFramesTheEngineForwards(t *testing.T) {
 	sent := oipRequest("thinking", Request{MaxOutput: 32, Messages: []Message{{Content: []Block{Text{Text: "hi"}}}}})
 	if sent.GetModelName() != "thinking" || sent.GetParameters()["max_tokens"].GetInt64Param() != 32 {
 		t.Fatalf("request %+v", sent)
+	}
+}
+
+func TestOIPRequestCarriesToolsAndTheirResults(t *testing.T) {
+	sent := oipRequest("thinking", Request{
+		System: "Be brief.",
+		Tools:  []Tool{{Name: "helix_list_projects", Description: "List projects", InputSchema: json.RawMessage(`{"type":"object"}`)}},
+		Messages: []Message{
+			{Role: User, Content: []Block{Text{Text: "what projects are in this workspace"}}},
+			{Role: Assistant, Content: []Block{ToolUse{ID: "c1", Name: "helix_list_projects", Input: json.RawMessage(`{}`)}}},
+			{Role: User, Content: []Block{ToolResult{ToolUseID: "c1", Content: `["gaius"]`}}},
+		},
+	})
+	var tools []map[string]any
+	var messages []map[string]any
+	for _, in := range sent.GetInputs() {
+		raw := string(in.GetContents().GetBytesContents()[0])
+		switch in.GetName() {
+		case "tools_json":
+			if err := json.Unmarshal([]byte(raw), &tools); err != nil {
+				t.Fatal(err)
+			}
+		case "messages_json":
+			if err := json.Unmarshal([]byte(raw), &messages); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	fn, _ := tools[0]["function"].(map[string]any)
+	if fn["name"] != "helix_list_projects" {
+		t.Fatalf("tools %#v", tools)
+	}
+	if len(messages) != 4 || messages[2]["role"] != "assistant" || messages[3]["role"] != "tool" {
+		t.Fatalf("messages %#v", messages)
+	}
+	if messages[3]["tool_call_id"] != "c1" || messages[3]["content"] != `["gaius"]` {
+		t.Fatalf("result %#v", messages[3])
 	}
 }

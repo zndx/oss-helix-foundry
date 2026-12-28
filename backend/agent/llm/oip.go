@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"io"
 	"iter"
+	"fmt"
 	"strings"
 	"time"
 
@@ -125,13 +126,106 @@ func oipRequest(capability string, r Request) *inference.ModelInferRequest {
 			"max_tokens": {ParameterChoice: &inference.InferParameter_Int64Param{Int64Param: int64(r.MaxOutput)}},
 		}
 	}
-	if len(r.Tools) > 0 {
-		raw, err := json.Marshal(r.Tools)
-		if err == nil {
-			addBytes("tools_json", string(raw))
-		}
+	if raw, err := oipTools(r.Tools); err == nil && raw != "" {
+		addBytes("tools_json", raw)
+	}
+	if raw, err := oipMessages(r); err == nil && raw != "" {
+		addBytes("messages_json", raw)
 	}
 	return req
+}
+
+// oipTools is an OpenAI tools[] array. The lattice face passes that array to
+// vLLM. Marshaling Tool's Go fields would send Name/InputSchema, which the
+// parser does not call.
+func oipTools(tools []Tool) (string, error) {
+	if len(tools) == 0 {
+		return "", nil
+	}
+	out := make([]map[string]any, 0, len(tools))
+	for _, tool := range tools {
+		schema, err := schemaOf(tool)
+		if err != nil {
+			return "", err
+		}
+		out = append(out, map[string]any{
+			"type": "function",
+			"function": map[string]any{
+				"name":        tool.Name,
+				"description": tool.Description,
+				"parameters":  schema,
+			},
+		})
+	}
+	raw, err := json.Marshal(out)
+	if err != nil {
+		return "", err
+	}
+	return string(raw), nil
+}
+
+// oipMessages keeps tool calls paired with their results. Flattening those
+// blocks into the prompt string drops the pairing, and the model calls the
+// tool again.
+func oipMessages(r Request) (string, error) {
+	var out []map[string]any
+	if r.System != "" {
+		out = append(out, map[string]any{"role": "system", "content": r.System})
+	}
+	for _, msg := range r.Messages {
+		var texts []string
+		var calls []map[string]any
+		for _, block := range msg.Content {
+			switch b := block.(type) {
+			case Text:
+				texts = append(texts, b.Text)
+			case ToolUse:
+				calls = append(calls, map[string]any{
+					"id":   b.ID,
+					"type": "function",
+					"function": map[string]any{
+						"name":      b.Name,
+						"arguments": string(b.Input),
+					},
+				})
+			case ToolResult:
+				content := b.Content
+				if b.IsError {
+					content = "Error: " + content
+				}
+				out = append(out, map[string]any{
+					"role":         "tool",
+					"tool_call_id": b.ToolUseID,
+					"content":      content,
+				})
+			case Reasoning:
+			default:
+				return "", fmt.Errorf("llm: unknown block")
+			}
+		}
+		text := strings.Join(texts, "\n\n")
+		switch {
+		case msg.Role == Assistant && (text != "" || len(calls) > 0):
+			item := map[string]any{"role": "assistant"}
+			if text != "" {
+				item["content"] = text
+			}
+			if len(calls) > 0 {
+				item["tool_calls"] = calls
+			}
+			out = append(out, item)
+		case msg.Role == User && text != "":
+			out = append(out, map[string]any{"role": "user", "content": text})
+		}
+	}
+	if len(out) == 0 {
+		return "", nil
+	}
+	raw, err := json.Marshal(out)
+	if err != nil {
+		return "", err
+	}
+	return string(raw), nil
 }
 
 type oipTool struct {
