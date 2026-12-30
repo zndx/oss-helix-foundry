@@ -7,6 +7,11 @@ let
     in
     if v != "" then v else "/raid/signals";
   helixData = dataRoot + "/helix-foundry/helix";
+  # Preferred ports. Metaflow publishes the same numbers on 0.0.0.0
+  # (UI :3000, migration :8082, UI API :8083). scripts/claim-lab-ports.sh
+  # walks forward from these at process start: Nix reads /proc/net/tcp as
+  # empty, and devenv 2.1's ports.*.allocate does not see a wildcard bind.
+  advertise = "tinybox.dev.vista.zndx.org";
   # The HelixDB server's toolchain (rust-toolchain.toml in the v3.10.0 input).
   helixRust = pkgs.rust-bin.fromRustupToolchainFile (inputs.helixdb + "/rust-toolchain.toml");
 in
@@ -76,18 +81,21 @@ in
     # User-facing listeners bind every interface and answer only as the box
     # FQDN. Warp's private route is the auth boundary: /papi refuses any
     # other Host, including the LAN address. The Next process still calls
-    # the API on loopback (HELIX_WFE_ORIGIN below, in scripts/dev-lab.sh).
-    FOUNDRY_SITE_URL = "http://tinybox.dev.vista.zndx.org:3000";
-    FOUNDRY_ORIGIN = "http://tinybox.dev.vista.zndx.org:3000";
-    # vLLM holds :8081 and Nautilus holds :50061, so the lab API does not use
-    # the image's listeners. REST is on every interface; gRPC and health stay
-    # on loopback. The lattice probe uses the FQDN, which this box resolves
-    # to itself.
+    # the API on loopback. These are the preferred ports; claim-lab-ports.sh
+    # overrides them in the API and UI processes when one is already taken.
+    # vLLM holds :8081 and Nautilus holds :50061. gRPC stays on loopback
+    # at 50062.
+    FOUNDRY_SITE_URL = "http://${advertise}:3000";
+    FOUNDRY_ORIGIN = "http://${advertise}:3000";
+    FOUNDRY_UI_PORT = "3000";
     HELIX_LOCAL__LISTEN__REST = "0.0.0.0:8082";
     HELIX_LOCAL__LISTEN__GRPC = "127.0.0.1:50062";
+    HELIX_LOCAL__LISTEN__HEALTH = "127.0.0.1:8083";
     HELIX_LOCAL__MCP_PORT = "8082";
-    FOUNDRY_API_URL = "http://tinybox.dev.vista.zndx.org:8082";
-    HELIX_LOCAL__SITE_ORIGIN = "http://tinybox.dev.vista.zndx.org:3000";
+    FOUNDRY_API_URL = "http://${advertise}:8082";
+    HELIX_WFE_ORIGIN = "http://127.0.0.1:8082";
+    FOUNDRY_HEALTH_URL = "http://127.0.0.1:8083/readyz";
+    HELIX_LOCAL__SITE_ORIGIN = "http://${advertise}:3000";
     # The local install's site token, shared by the API and the UI. It is not
     # a hosted secret. The connector key is 32 zero bytes, the same fixture
     # the config tests use, and it only seals credentials on this machine.
@@ -100,7 +108,7 @@ in
 
   enterShell = ''
     echo "foundry lab: Postgres :5477 (dbmate, no MySQL); HelixDB :6969; RustFS bucket helix-foundry"
-    echo "foundry lab: API http://tinybox.dev.vista.zndx.org:8082 (bind 0.0.0.0, Postgres); UI http://tinybox.dev.vista.zndx.org:3000 (Warp only)"
+    echo "foundry lab: API and UI ports yield to Metaflow (UI from :3000, API from :8082, health from :8083)"
   '';
 
   # HelixDB is a devenv process. The build is a task so the process itself
@@ -197,10 +205,12 @@ in
         echo "foundry binary missing. devenv runs foundry:api-build before this process." >&2
         exit 1
       fi
-      exec "$bin" --config "$DEVENV_ROOT/backend/cmd/foundry/foundry.yaml"
+      . "$DEVENV_ROOT/scripts/claim-lab-ports.sh"; exec "$bin" --config "$DEVENV_ROOT/backend/cmd/foundry/foundry.yaml"
     '';
     ready = {
-      exec = "curl -sf -o /dev/null http://127.0.0.1:8083/readyz";
+      exec = ''
+        set -eu; . "''${DEVENV_STATE}/lab-ports.env"; curl -sf -o /dev/null "http://127.0.0.1:''${FOUNDRY_HEALTH_PORT}/readyz"
+      '';
       initial_delay = 2;
       period = 2;
       probe_timeout = 2;
@@ -216,10 +226,12 @@ in
       if [[ ! -d node_modules/next ]]; then
         pnpm install --frozen-lockfile
       fi
-      exec "$DEVENV_ROOT/scripts/dev-lab.sh"
+      . "$DEVENV_ROOT/scripts/claim-lab-ports.sh"; exec "$DEVENV_ROOT/scripts/dev-lab.sh"
     '';
     ready = {
-      exec = "curl -sf -o /dev/null http://tinybox.dev.vista.zndx.org:3000/";
+      exec = ''
+        set -eu; . "''${DEVENV_STATE}/lab-ports.env"; curl -sf -o /dev/null "http://127.0.0.1:''${FOUNDRY_UI_PORT}/"
+      '';
       initial_delay = 5;
       period = 3;
       probe_timeout = 3;
@@ -228,11 +240,14 @@ in
   };
 
   processes.foundry-engine = {
+    # The engine reads the API at start. Waiting keeps a cold start from
+    # giving up while the API is still migrating.
+    after = [ "devenv:processes:foundry-api" ];
     exec = ''
       set -euo pipefail
       cd "$DEVENV_ROOT"
       export PATH="$HOME/.local/bin:$PATH"
-      exec uv run --project engine python -m foundry_engine
+      . "$DEVENV_ROOT/scripts/claim-lab-ports.sh"; exec uv run --project engine python -m foundry_engine
     '';
     ready = {
       exec = "bash -c '</dev/tcp/127.0.0.1/51051'";

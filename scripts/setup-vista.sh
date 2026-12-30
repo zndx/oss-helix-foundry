@@ -107,9 +107,11 @@ if [[ -n ${FOUNDRY_ENGINE_TARGET_FILE:-} ]]; then
 elif [[ -n ${DEVENV_STATE:-} ]]; then
   target_file=$DEVENV_STATE/engine-target
 else
-  api_pid=$(ss -ltnp | awk '/:8082/ {if (match($0,/pid=([0-9]+)/,m)) {print m[1]; exit}}')
+  api_port=${api##*:}
+  api_port=${api_port%%/*}
+  api_pid=$(ss -ltnp | awk -v p=":${api_port}" '$0 ~ p {if (match($0,/pid=([0-9]+)/,m)) {print m[1]; exit}}')
   if [[ -z ${api_pid:-} ]]; then
-    echo "setup-vista: the API is not listening on :8082, so the OIP target file has nowhere to go" >&2
+    echo "setup-vista: the API is not listening on ${api_port}, so the OIP target file has nowhere to go" >&2
     exit 1
   fi
   api_exe=$(readlink -f "/proc/${api_pid}/exe")
